@@ -39,6 +39,10 @@ benchmark. Note the name: the "23ai" Free image is now branded 26ai, version 23.
 
 ## Cases
 
+Re-run from scratch with `scripts/test-all.sh` (fresh database, 39 expectations in `scripts/check.py`, replay,
+restart test, measurements): all passed on 2026-12-15 — idle cycle p50 18.4 ms, 89,632 rows/s, 53 MB, restart
+test with 11 kills.
+
 All recordings are under `recordings/<case>/` (`changes.jsonl` what the spike emitted, `rows.jsonl` every
 `V$LOGMNR_CONTENTS` row, `windows.jsonl` timings). Each `rows.jsonl` replays offline through
 `oracle-logminer-spike replay` to the same `changes.jsonl`.

@@ -45,7 +45,12 @@ cargo build --release
 scripts/run-case.sh basic                     # any case name; output under recordings/<case>/
 scripts/run-case.sh logswitch 0 lw50 -- --window 50
 scripts/restart-test.sh 1500                  # kill -9 the miner repeatedly, check the combined output
+scripts/test-all.sh                           # everything from a fresh database, with expected outputs
 ```
+
+`scripts/test-all.sh` drops and recreates the database volume (`--keep-db` skips that), then runs the unit tests,
+every case, the snapshot case, `scripts/check.py` (the expected output of each case), offline replay of every
+recording, the restart test and the measurements; it exits non-zero on the first failure.
 
 The snapshot case and the measurements are command sequences; they are written out in `FINDINGS.md`.
 

@@ -32,7 +32,8 @@ seg=$((seg + 1))
 $bin mine --resume "$state" --state "$state" --window 2000 --until "$s1" \
   >"$out/segment-$seg.jsonl" 2>>"$out/segments.log"
 echo "final segment $seg to $s1"
-cat "$out"/segment-*.jsonl >"$out/combined.jsonl"
+# In segment order: a glob sorts by locale, which puts segment-10 before segment-1.
+for i in $(seq 1 "$seg"); do cat "$out/segment-$i.jsonl"; done >"$out/combined.jsonl"
 python3 -I - "$out/combined.jsonl" "$n" <<'PY'
 import json, sys, collections
 path, n = sys.argv[1], int(sys.argv[2])

@@ -1,1 +1,1 @@
-{"snapshot":{"scn":2726381,"rows":45,"oldest_open_start_scn":2726344,"position":{"resume_scn":2726343,"last_commit_scn":0,"xids_at_last_commit":[],"snapshot_scn":2726381}}}
+{"snapshot":{"scn":2295803,"rows":45,"oldest_open_start_scn":2295775,"position":{"resume_scn":2295774,"last_commit_scn":0,"xids_at_last_commit":[],"snapshot_scn":2295803}}}
