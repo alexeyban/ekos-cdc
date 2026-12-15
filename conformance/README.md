@@ -77,5 +77,12 @@ of two tables, transactions (50 statements, rollback, savepoint rollback, interl
 table per type family (numeric, text, time, binary and LOB) through both the snapshot and streaming.
 
 `scenarios/oracle/`: a transaction open across log switches and an archive, `SQL_REDO` over 4,000
-characters, `ADD COLUMN` while both keep up, DDL while ekos-cdc is down (the hybrid decoder), and
-`kill -9` in the middle of streaming with a transaction open across the kill.
+characters, `ADD COLUMN` while both keep up, DDL while ekos-cdc is down (the hybrid decoder), `kill -9` in
+the middle of streaming with a transaction open across the kill, and 30,000 transactions that make the
+online logs switch every second or so (`log-churn`). The DDL scenarios run Debezium with
+`log.mining.strategy=hybrid`: with its default it stops on rows written before a DDL and mined after it.
+
+## Performance
+
+`cdc-conf perf --transactions 100000` runs each tool alone on the same generated load and writes
+`conformance/runs/perf/perf.json`; `conformance/scripts/compatibility.py` puts it in COMPATIBILITY.md.

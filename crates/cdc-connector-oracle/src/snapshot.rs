@@ -74,8 +74,12 @@ impl Emitter<'_> {
                 "true"
             };
             p.change.source["snapshot"] = json!(m);
-            self.out.extend(self.st.builder.build(
-                &p.def.def,
+            let prepared = p
+                .def
+                .prepared
+                .get_or_init(|| self.st.builder.prepare(&p.def.def));
+            self.out.extend(self.st.builder.build_prepared(
+                prepared,
                 &p.change,
                 cdc_core::envelope::now(),
             ));
@@ -108,9 +112,9 @@ pub fn run(st: &mut State, with_data: bool) -> Result<()> {
     let scn = if with_data {
         stable_scn(st)?
     } else {
-        miner::current_scn(&st.mine)?
+        miner::current_scn(st.mine())?
     };
-    miner::flush(&st.mine, &st.cfg.flush_table)?;
+    miner::flush(st.mine(), &st.cfg.flush_table)?;
     let oldest: Option<String> = st
         .pdb
         .query_row_as("SELECT TO_CHAR(MIN(start_scn)) FROM v$transaction", &[])?;
@@ -244,7 +248,7 @@ fn stable_scn(st: &State) -> Result<u64> {
         .map(|t| t.id)
         .collect();
     for attempt in 0..30 {
-        let scn = miner::current_scn(&st.mine)?;
+        let scn = miner::current_scn(st.mine())?;
         let mut changed = None;
         for id in &tables {
             let sql = format!(

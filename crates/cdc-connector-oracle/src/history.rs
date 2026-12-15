@@ -24,6 +24,8 @@ pub struct Version {
 #[derive(Debug, Clone)]
 pub struct Compiled {
     pub def: TableDef,
+    /// The envelope and key schemas, rendered at the first event (`EnvelopeBuilder::prepare`).
+    pub prepared: std::sync::OnceLock<cdc_core::envelope::Prepared>,
     pub ora: OraTable,
     /// Per emitted column: its kind and its index in `ora.columns`.
     pub cols: Vec<(Kind, usize)>,
@@ -63,6 +65,7 @@ impl Compiled {
             .filter(|k| columns.iter().any(|c| &c.name == k))
             .collect();
         Compiled {
+            prepared: std::sync::OnceLock::new(),
             def: TableDef {
                 id: ora.id.clone(),
                 columns,

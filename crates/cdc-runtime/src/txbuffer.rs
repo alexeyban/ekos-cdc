@@ -151,6 +151,14 @@ impl<E: Buffered, M: Default> TxBuffer<E, M> {
         self.open.values().map(|t| t.start).min()
     }
 
+    /// Drops every open transaction (and its spill file).
+    pub fn clear(&mut self) {
+        let ids: Vec<String> = self.open.keys().cloned().collect();
+        for id in ids {
+            self.rollback(&id);
+        }
+    }
+
     /// The start position of one open transaction.
     pub fn oldest_start_of(&self, id: &str) -> Option<u64> {
         self.open.get(id).map(|t| t.start)

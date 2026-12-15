@@ -137,12 +137,30 @@ impl Sink for KafkaSink {
             if let Some(v) = value {
                 rec = rec.payload(v);
             }
-            // send() waits for queue space and resolves on the broker's acknowledgement; records of
-            // one partition keep their order (idempotent producer).
-            pending.push(self.producer.send(rec, Duration::from_secs(300)));
+            // `send_result` hands the record to librdkafka now (an `async fn send` would only enqueue it
+            // when its future is polled, one record per round trip). A full local queue is retried after
+            // librdkafka has had a moment to deliver.
+            let mut rec = rec;
+            let fut = loop {
+                match self.producer.send_result(rec) {
+                    Ok(f) => break f,
+                    Err((e, back))
+                        if matches!(
+                            e.rdkafka_error_code(),
+                            Some(rdkafka::types::RDKafkaErrorCode::QueueFull)
+                        ) =>
+                    {
+                        rec = back;
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    Err((e, _)) => anyhow::bail!("Kafka produce failed: {e}"),
+                }
+            };
+            pending.push(fut);
         }
         for p in pending {
             p.await
+                .map_err(|_| anyhow::anyhow!("Kafka delivery cancelled"))?
                 .map_err(|(e, _)| anyhow::anyhow!("Kafka delivery failed: {e}"))?;
         }
         Ok(())

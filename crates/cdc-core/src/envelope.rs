@@ -1,6 +1,6 @@
 //! Tables, change events and the Debezium envelope (RFC 0300 §Event format).
 
-use crate::schema::{Schema, Type, with_schema};
+use crate::schema::{Schema, Type};
 use serde_json::{Map, Value as Json, json};
 
 #[derive(
@@ -79,6 +79,16 @@ pub struct Change {
     pub after: Option<Vec<Json>>,
     /// The connector's `source` block, already in its schema's field order.
     pub source: Json,
+}
+
+/// A table's schemas rendered once (they are the bulk of every record).
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    pub def: TableDef,
+    pub envelope_schema: Json,
+    pub key_schema: Option<Json>,
+    key_index: Vec<(String, usize)>,
+    pub topic: String,
 }
 
 /// One record for a sink.
@@ -170,14 +180,38 @@ impl EnvelopeBuilder {
         Json::Object(m)
     }
 
-    fn key(&self, def: &TableDef, values: &[Json]) -> Option<Json> {
-        let schema = self.key_schema(def)?;
+    fn key(&self, p: &Prepared, values: &[Json]) -> Option<Json> {
+        let schema = p.key_schema.as_ref()?;
         let mut m = Map::new();
-        for k in &def.key {
-            let i = def.columns.iter().position(|c| &c.name == k)?;
-            m.insert(k.clone(), values[i].clone());
+        for (k, i) in &p.key_index {
+            m.insert(k.clone(), values[*i].clone());
         }
-        Some(with_schema(&schema, Json::Object(m), self.schemas_enable))
+        Some(if self.schemas_enable {
+            json!({"schema": schema, "payload": Json::Object(m)})
+        } else {
+            Json::Object(m)
+        })
+    }
+
+    /// Renders a table's schemas once; [`EnvelopeBuilder::build_prepared`] reuses them for every event.
+    pub fn prepare(&self, def: &TableDef) -> Prepared {
+        let key_index = def
+            .key
+            .iter()
+            .filter_map(|k| {
+                def.columns
+                    .iter()
+                    .position(|c| &c.name == k)
+                    .map(|i| (k.clone(), i))
+            })
+            .collect();
+        Prepared {
+            def: def.clone(),
+            envelope_schema: self.envelope_schema(def).to_json(None),
+            key_schema: self.key_schema(def).map(|s| s.to_json(None)),
+            key_index,
+            topic: self.topic(&def.id),
+        }
     }
 
     pub fn headers(&self) -> Vec<(String, String)> {
@@ -199,12 +233,23 @@ impl EnvelopeBuilder {
     /// The records for one change: the event, and after a delete its tombstone. A primary-key update
     /// becomes a delete (+ tombstone) under the old key and a create under the new one, as Debezium does.
     pub fn build(&self, def: &TableDef, ch: &Change, now: (i64, i64, i64)) -> Vec<OutRecord> {
+        self.build_prepared(&self.prepare(def), ch, now)
+    }
+
+    /// [`EnvelopeBuilder::build`] with the table's schemas already rendered.
+    pub fn build_prepared(
+        &self,
+        p: &Prepared,
+        ch: &Change,
+        now: (i64, i64, i64),
+    ) -> Vec<OutRecord> {
+        let def = &p.def;
         if ch.op == Op::Update
             && !def.key.is_empty()
             && let (Some(b), Some(a)) = (&ch.before, &ch.after)
         {
-            let kb = self.key(def, b);
-            let ka = self.key(def, a);
+            let kb = self.key(p, b);
+            let ka = self.key(p, a);
             if kb != ka {
                 // The headers carry the key payload as compact JSON (`{"ID":2}`), as Debezium writes them.
                 let payload_text = |k: &Option<Json>| -> String {
@@ -225,7 +270,7 @@ impl EnvelopeBuilder {
                     after: None,
                     ..ch.clone()
                 };
-                let mut d = self.single(def, &del, now, kb.clone());
+                let mut d = self.single(p, &del, now, kb.clone());
                 for r in &mut d {
                     r.headers
                         .push(("__debezium.newkey".into(), new_text.clone()));
@@ -236,7 +281,7 @@ impl EnvelopeBuilder {
                     before: None,
                     ..ch.clone()
                 };
-                let mut c = self.single(def, &cre, now, ka);
+                let mut c = self.single(p, &cre, now, ka);
                 for r in &mut c {
                     r.headers
                         .push(("__debezium.oldkey".into(), old_text.clone()));
@@ -246,17 +291,18 @@ impl EnvelopeBuilder {
             }
         }
         let key_values = ch.after.as_ref().or(ch.before.as_ref());
-        let key = key_values.and_then(|v| self.key(def, v));
-        self.single(def, ch, now, key)
+        let key = key_values.and_then(|v| self.key(p, v));
+        self.single(p, ch, now, key)
     }
 
     fn single(
         &self,
-        def: &TableDef,
+        p: &Prepared,
         ch: &Change,
         now: (i64, i64, i64),
         key: Option<Json>,
     ) -> Vec<OutRecord> {
+        let def = &p.def;
         let payload = json!({
             "before": ch.before.as_ref().map(|v| Self::row(def, v)),
             "after": ch.after.as_ref().map(|v| Self::row(def, v)),
@@ -267,8 +313,12 @@ impl EnvelopeBuilder {
             "ts_us": now.1,
             "ts_ns": now.2,
         });
-        let value = with_schema(&self.envelope_schema(def), payload, self.schemas_enable);
-        let topic = self.topic(&def.id);
+        let value = if self.schemas_enable {
+            json!({"schema": p.envelope_schema, "payload": payload})
+        } else {
+            payload
+        };
+        let topic = p.topic.clone();
         let mut out = vec![OutRecord {
             topic: topic.clone(),
             key: key.clone(),

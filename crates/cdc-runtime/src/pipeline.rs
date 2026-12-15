@@ -104,8 +104,10 @@ pub async fn run(
                 .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
             batch.clear();
         }
+        // One durable write per `offset.flush.interval.ms` (and at the end): an offset is safe to write
+        // at any time after its records were acknowledged, so batching it costs nothing.
         if let Some(o) = &pending_offset
-            && (done || last_flush.elapsed() >= cfg.offset_flush_interval || batch.is_empty())
+            && (done || last_flush.elapsed() >= cfg.offset_flush_interval)
         {
             offsets.store(o)?;
             pending_offset = None;

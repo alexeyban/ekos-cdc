@@ -395,7 +395,9 @@ fn run(config: &Path, allow_unsupported: bool) -> Result<()> {
                 }
             });
         }
-        let (tx, rx) = tokio::sync::mpsc::channel(queue.max(16));
+        // `max.queue.size` counts records, like Debezium's; a message carries one transaction (or up
+        // to 1,024 records of a large one), so the channel holds a 64th as many messages.
+        let (tx, rx) = tokio::sync::mpsc::channel((queue / 64).max(8));
         let (cc, m2, s2) = (c.clone(), metrics.clone(), stop.clone());
         let connector = tokio::task::spawn_blocking(move || {
             cdc_connector_oracle::run(&cc, offset, history, tx, m2, s2)

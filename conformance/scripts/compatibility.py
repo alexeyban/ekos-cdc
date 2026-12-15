@@ -102,6 +102,7 @@ def main() -> int:
             ("Start to first streamed event (s)", "startup_s"),
             ("All events in Kafka, from load start (s)", "all_events_in_kafka_s"),
             ("Events per second over that span", "events_per_s"),
+            ("Records in the topic", "records_in_topic"),
             ("Behind the source when the load ended (s)", "lag_after_load_end_s"),
             ("Memory after start (MiB)", "idle_memory_mib"),
             ("Peak memory during the load (MiB)", "peak_memory_mib"),
@@ -111,8 +112,12 @@ def main() -> int:
         lines += [
             "",
             "Memory: Debezium's is the Kafka Connect container (`cgroup memory.current`, the JVM included),",
-            "ekos-cdc's the process's resident set. The load generator itself takes the time in the second row",
-            "for both tools, so throughput is bounded by the database on this host, not by either tool.",
+            "ekos-cdc's the process's resident set. Times run from the start of the load, which itself takes",
+            f"about {e.get('load_generation_s', '—')} s, so the row \"behind the source\" is the tool's own share. Records",
+            f"in the topic afterwards: Debezium {d.get('records_in_topic', '—')}, ekos-cdc {e.get('records_in_topic', '—')}",
+            "(anything above the load would be at-least-once duplicates). One run each on a shared",
+            "laptop-class host: expect run-to-run variation of tens of percent; an earlier run the same day",
+            "measured Debezium at 16.7 s.",
             "",
         ]
     (root / "COMPATIBILITY.md").write_text("\n".join(lines), encoding="utf-8")

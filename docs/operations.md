@@ -45,6 +45,7 @@ Logs go to stderr; `--log-format json` for structured logs; `EKOS_CDC_LOG=debug`
 | No schema for a row | Stops; never guesses a structure |
 | A transaction larger than memory | Spills to `ekos.buffer.spill.dir`; above `ekos.buffer.spill.limit` it stops naming the transaction |
 | Table changed definition right before a snapshot (ORA-01466) | Waits and takes a newer snapshot SCN, up to 30 s |
+| An online log archived and reused while being read (ORA-01368 and similar, under fast log switches) | The window is re-mined from the resume position (open transactions rebuilt, delivered commits skipped), up to 5 times in a row |
 
 ## Troubleshooting
 

@@ -232,6 +232,9 @@ fn one(env: &Env, tool: &str, spec: &PerfSpec, dir: &std::path::Path) -> Result<
         std::thread::sleep(Duration::from_millis(200));
     }
     let done = gen_start.elapsed().as_secs_f64();
+    // Anything above the load is a duplicate (at-least-once replay); report it rather than hide it.
+    std::thread::sleep(Duration::from_secs(3));
+    let in_topic = high_watermark(&consumer, &topic);
     let gen_inner = loader
         .join()
         .map_err(|_| anyhow::anyhow!("loader panicked"))??;
@@ -250,6 +253,7 @@ fn one(env: &Env, tool: &str, spec: &PerfSpec, dir: &std::path::Path) -> Result<
     Ok(json!({
         "tool": tool,
         "events": total_events,
+        "records_in_topic": in_topic,
         "transactions": spec.transactions,
         "startup_s": (startup.as_secs_f64() * 100.0).round() / 100.0,
         "load_generation_s": (gen_secs * 100.0).round() / 100.0,

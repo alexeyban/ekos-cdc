@@ -141,7 +141,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
             format!("ALTER USER {user} QUOTA 10M ON <default tablespace> CONTAINER=ALL;"),
         ],
     });
-    let dbms_logmnr = conn.execute("BEGIN SYS.DBMS_LOGMNR.END_LOGMNR; EXCEPTION WHEN OTHERS THEN IF SQLCODE = -1306 THEN NULL; ELSE RAISE; END IF; END;", &[]).is_ok();
+    let dbms_logmnr = conn.execute("BEGIN SYS.DBMS_LOGMNR.END_LOGMNR; EXCEPTION WHEN OTHERS THEN IF SQLCODE IN (-1306, -1307) THEN NULL; ELSE RAISE; END IF; END;", &[]).is_ok();
     out.push(Check {
         name: "EXECUTE ON DBMS_LOGMNR",
         ok: dbms_logmnr,
@@ -185,7 +185,23 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
                         t.id.schema, t.id.table
                     )],
                 });
-                let flash = pdb.query(&format!("SELECT 1 FROM \"{}\".\"{}\" AS OF SCN (SELECT current_scn FROM v$database) WHERE ROWNUM = 1", t.id.schema, t.id.table), &[]).is_ok();
+                // ORA-01466 means the table changed definition seconds ago: readable, just not yet.
+                let scn: Option<String> = pdb
+                    .query_row_as("SELECT TO_CHAR(current_scn) FROM v$database", &[])
+                    .ok();
+                let flash = match scn {
+                    Some(s) => match pdb.query(
+                        &format!(
+                            "SELECT 1 FROM \"{}\".\"{}\" AS OF SCN {s} WHERE ROWNUM = 1",
+                            t.id.schema, t.id.table
+                        ),
+                        &[],
+                    ) {
+                        Ok(_) => true,
+                        Err(e) => e.to_string().contains("ORA-01466"),
+                    },
+                    None => false,
+                };
                 out.push(Check {
                     name: "snapshot read",
                     ok: flash,

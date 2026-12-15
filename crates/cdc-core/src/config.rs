@@ -27,6 +27,9 @@ pub struct KeyInfo {
     pub note: &'static str,
 }
 
+/// Environment variables ekos-cdc reads itself; never configuration keys.
+pub const RESERVED_ENV: &[&str] = &["EKOS_CDC_LOG", "EKOS_CDC_LOG_FORMAT", "EKOS_CDC_BIN"];
+
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     values: BTreeMap<String, String>,
@@ -165,6 +168,10 @@ impl Config {
     /// with dots.
     pub fn apply_env(&mut self, vars: impl Iterator<Item = (String, String)>) {
         for (k, v) in vars {
+            // The tool's own variables are not configuration keys.
+            if RESERVED_ENV.contains(&k.as_str()) {
+                continue;
+            }
             let Some(rest) = k.strip_prefix("EKOS_CDC_") else {
                 continue;
             };
@@ -332,6 +339,8 @@ mod tests {
         assert_eq!(c.get("database.password").unwrap().as_deref(), Some("env"));
         c.apply_env([("EKOS_CDC_SNAPSHOT_MODE".to_string(), "no_data".to_string())].into_iter());
         assert_eq!(c.get("snapshot.mode").unwrap().as_deref(), Some("no_data"));
+        c.apply_env([("EKOS_CDC_LOG".to_string(), "debug".to_string())].into_iter());
+        assert!(c.get("log").unwrap().is_none());
         let dir = std::env::temp_dir().join(format!("cdc-core-secret-{}", std::process::id()));
         std::fs::write(&dir, "s3cret\n").unwrap();
         c.set("database.password", &format!("${{file:{}}}", dir.display()));

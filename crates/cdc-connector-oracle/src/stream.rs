@@ -134,7 +134,9 @@ pub struct State {
     pub metrics: Arc<Metrics>,
     pub stop: Arc<AtomicBool>,
     pub builder: EnvelopeBuilder,
-    pub mine: Connection,
+    /// The mining session. An `Option` so a window can take it while rows flow into `on_row`
+    /// (which needs `&mut self`): rows are processed as they are fetched, never collected.
+    pub mine: Option<Connection>,
     pub pdb: Connection,
     pub buffer: TxBuffer<BufEvent, TxMeta>,
     pub pos: Position,
@@ -181,7 +183,7 @@ impl State {
             metrics,
             stop,
             builder,
-            mine,
+            mine: Some(mine),
             pdb,
             buffer,
             pos: Position::default(),
@@ -191,6 +193,10 @@ impl State {
             ddl_metadata_ok: true,
             warned_unsupported: false,
         })
+    }
+
+    pub fn mine(&self) -> &Connection {
+        self.mine.as_ref().expect("mining connection present")
     }
 
     pub fn send(&self, m: SourceMsg) -> Result<()> {
@@ -327,7 +333,7 @@ impl State {
 
     /// Entry point: snapshot as the mode and the offset require, then stream until stopped.
     pub fn run(&mut self, offset: Option<Json>) -> Result<()> {
-        miner::ensure_flush_table(&self.mine, &self.cfg.flush_table)?;
+        miner::ensure_flush_table(self.mine(), &self.cfg.flush_table)?;
         let mode = self.cfg.snapshot_mode;
         let restored = match &offset {
             Some(o) => Some(Position::from_json(o)?),
@@ -341,7 +347,7 @@ impl State {
                     );
                 }
                 if mode == crate::SnapshotMode::WhenNeeded
-                    && let Some(oldest) = miner::oldest_available_scn(&self.mine)?
+                    && let Some(oldest) = miner::oldest_available_scn(self.mine())?
                     && oldest > p.resume_scn + 1
                 {
                     tracing::warn!(
@@ -362,7 +368,7 @@ impl State {
                     | crate::SnapshotMode::WhenNeeded => crate::snapshot::run(self, true)?,
                     crate::SnapshotMode::NoData => crate::snapshot::run(self, false)?,
                     crate::SnapshotMode::Never => {
-                        let scn = miner::current_scn(&self.mine)?;
+                        let scn = miner::current_scn(self.mine())?;
                         if self.history.is_empty() {
                             for t in catalog::read_tables(&self.pdb, &self.cfg.db, &self.owners)? {
                                 self.history.record(scn, &t.id, Some(&t), "start")?;
@@ -397,10 +403,11 @@ impl State {
         let mut sleep_ms = self.cfg.sleep_default_ms;
         let mut lo = self.pos.resume_scn;
         let mut first = true;
+        let mut failures = 0u32;
         let mut last_heartbeat = Instant::now();
         while !self.stopped() {
-            let cur = miner::current_scn(&self.mine)?;
-            miner::flush(&self.mine, &self.cfg.flush_table)?;
+            let cur = miner::current_scn(self.mine())?;
+            miner::flush(self.mine(), &self.cfg.flush_table)?;
             self.metrics.current_scn.store(cur, Ordering::Relaxed);
             let hi = (cur.saturating_sub(1)).min(lo + window);
             if hi <= lo {
@@ -408,7 +415,7 @@ impl State {
                 continue;
             }
             if first {
-                if let Some(oldest) = miner::oldest_available_scn(&self.mine)?
+                if let Some(oldest) = miner::oldest_available_scn(self.mine())?
                     && oldest > lo + 1
                 {
                     bail!(
@@ -419,25 +426,29 @@ impl State {
             }
             let t0 = Instant::now();
             let mut timings = miner::Timings::default();
-            let mut err = None;
-            let mut rows = vec![];
-            let q_ref = &q;
-            let mine = &self.mine;
             let dest = self.cfg.archive_dest.clone();
-            miner::mine_window(mine, q_ref, lo, hi, dest.as_deref(), &mut timings, |r| {
-                rows.push(r);
-                Ok(())
-            })
-            .with_context(|| format!("mining {lo}..{hi}"))?;
-            for r in rows {
-                if let Err(e) = self.on_row(r) {
-                    err = Some(e);
-                    break;
+            let conn = self.mine.take().expect("mining connection present");
+            let result =
+                miner::mine_window(&conn, &q, lo, hi, dest.as_deref(), &mut timings, |r| {
+                    self.on_row(r)
+                });
+            self.mine = Some(conn);
+            if let Err(e) = result {
+                // A log can be archived and its online file reused between choosing it and reading it
+                // (ORA-01368, ORA-00310, ORA-01291 under fast log switches). Recover in process the way a
+                // restart would: drop the in-memory state and re-mine from the last resume position.
+                // Commits already sent are skipped by the position; open transactions are rebuilt.
+                failures += 1;
+                if failures > 5 {
+                    return Err(e.context(format!("mining {lo}..{hi} failed {failures} times")));
                 }
+                tracing::warn!(error = %e, lo, hi, attempt = failures, "mining window failed; re-mining from the resume position");
+                self.reset_in_memory();
+                lo = self.pos.resume_scn;
+                std::thread::sleep(Duration::from_millis(200 * failures as u64));
+                continue;
             }
-            if let Some(e) = err {
-                return Err(e);
-            }
+            failures = 0;
             self.on_window_end(hi)?;
             self.metrics
                 .mining_window_ms
@@ -472,6 +483,13 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    /// Forgets open transactions and continuation rows (they are rebuilt by re-mining from
+    /// `pos.resume_scn`, which is at or below every open transaction's start).
+    fn reset_in_memory(&mut self) {
+        self.buffer.clear();
+        self.csf.clear();
     }
 
     fn heartbeat(&self) -> Result<()> {
@@ -852,9 +870,12 @@ impl State {
             after,
             source: Json::Object(src),
         };
+        let prepared = compiled
+            .prepared
+            .get_or_init(|| self.builder.prepare(&compiled.def));
         Ok(self
             .builder
-            .build(&compiled.def, &ch, cdc_core::envelope::now()))
+            .build_prepared(prepared, &ch, cdc_core::envelope::now()))
     }
 }
 

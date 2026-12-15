@@ -28,6 +28,8 @@ pub fn consumer(bootstrap: &str) -> Result<BaseConsumer> {
         .set("group.id", "cdc-conformance-recorder")
         .set("enable.auto.commit", "false")
         .set("enable.partition.eof", "false")
+        // Topics appear during a run; the default 5-minute refresh hid a new topic's watermark.
+        .set("topic.metadata.refresh.interval.ms", "1000")
         .create()?)
 }
 

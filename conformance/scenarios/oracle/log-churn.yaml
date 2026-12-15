@@ -1,0 +1,14 @@
+name: log-churn
+description: >-
+  30,000 single-row transactions in one PL/SQL loop: on this database's 10 MB online logs that is a log
+  switch every second or so, so an online log chosen for a window can be archived and reused before it is
+  read (ORA-01368). Found by the 2026-12-16 performance run; the reader must recover without loss.
+databases: [oracle]
+config: { snapshot.mode: no_data }
+tables: [CHURN]
+setup:
+  - CREATE TABLE churn (id NUMBER(10) PRIMARY KEY, v VARCHAR2(40), n NUMBER(12,2))
+steps:
+  - session: a
+    sql: ["BEGIN FOR i IN 1..30000 LOOP INSERT INTO churn VALUES (i, 'row ' || i, MOD(i, 100) + 0.5); COMMIT; END LOOP; END;"]
+expect: { events: 30000 }
