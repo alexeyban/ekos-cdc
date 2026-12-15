@@ -1,3 +1,6 @@
 target/
 *.state.json
 /spikes/oracle-logminer/runs/
+.cache/
+instantclient/
+conformance/runs/

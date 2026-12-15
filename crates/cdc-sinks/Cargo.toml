@@ -1,0 +1,20 @@
+[package]
+name = "cdc-sinks"
+description = "ekos-cdc sinks: stdout/file JSON lines, Kafka, HTTP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait = "0.1"
+cdc-core.workspace = true
+rdkafka.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

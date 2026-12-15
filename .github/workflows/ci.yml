@@ -1,0 +1,27 @@
+name: CI
+
+# fmt, clippy and every test that needs no database. The connector compiles without Oracle Instant
+# Client (ODPI-C loads it at the first connection), so CI builds it too. Conformance against Debezium
+# needs Oracle and Kafka Connect: conformance/README.md, run on a machine with Docker.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace

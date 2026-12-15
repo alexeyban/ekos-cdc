@@ -1,0 +1,28 @@
+[package]
+name = "ekos-cdc"
+description = "Change data capture with Debezium-compatible output, in one Rust binary (RFC 0300)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ekos-cdc"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+cdc-core.workspace = true
+cdc-runtime.workspace = true
+cdc-sinks.workspace = true
+cdc-state.workspace = true
+cdc-connector-oracle.workspace = true
+clap.workspace = true
+oracle.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = ["crates/cdc-core", "crates/cdc-state", "crates/cdc-sinks", "crates/cdc-runtime", "crates/cdc-connector-oracle", "crates/ekos-cdc", "crates/cdc-conformance"]
+exclude = ["spikes/oracle-logminer"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/alexeyban/ekos-cdc"
+rust-version = "1.88"
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "io-util", "fs", "net"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter", "fmt"] }
+clap = { version = "4", features = ["derive", "env"] }
+oracle = "0.6.3"
+rdkafka = { version = "0.38", default-features = false, features = ["tokio", "libz"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde_yaml = "0.9"
+proptest = "1"
+tempfile = "3"
+cdc-core = { path = "crates/cdc-core" }
+cdc-runtime = { path = "crates/cdc-runtime" }
+cdc-state = { path = "crates/cdc-state" }
+cdc-sinks = { path = "crates/cdc-sinks" }
+cdc-connector-oracle = { path = "crates/cdc-connector-oracle" }

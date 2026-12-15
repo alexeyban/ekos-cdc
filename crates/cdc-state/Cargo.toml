@@ -1,0 +1,14 @@
+[package]
+name = "cdc-state"
+description = "ekos-cdc offset and schema-history stores"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

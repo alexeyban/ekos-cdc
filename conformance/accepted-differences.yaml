@@ -1,0 +1,11 @@
+# Reviewed differences between Debezium and ekos-cdc (RFC 0301 §Accepted differences).
+# Each entry: id, scenarios (names or "*"), drop (dot paths removed from both sides), reason.
+# An entry that matches nothing in a scenario it names fails the run, so the list cannot rot.
+# Changing this file needs the maintainer's approval.
+#
+# Differences that need no entry because the comparison itself normalises them (RFC 0301):
+#   - topic prefix and connector name; envelope ts_ms/ts_us/ts_ns (processing time);
+#   - snapshot position (source.scn and source.ts_* of op=r and snapshot schema events): each tool
+#     takes its snapshot at its own SCN; snapshot rows compare as a set, markers by rule;
+#   - the __debezium.context.runId header and ekos-cdc's own ekos.cdc.version header.
+[]

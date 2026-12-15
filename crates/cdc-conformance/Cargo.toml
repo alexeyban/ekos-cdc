@@ -1,0 +1,25 @@
+[package]
+name = "cdc-conformance"
+description = "RFC 0301 conformance harness: Debezium and ekos-cdc side by side, event-by-event diff"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "cdc-conf"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+oracle.workspace = true
+rdkafka.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

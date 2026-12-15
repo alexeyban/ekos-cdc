@@ -1,0 +1,17 @@
+name: types-text
+description: Character types with Unicode, quotes, padding, empty strings and NULLs.
+tables: [TXT]
+setup:
+  - CREATE TABLE txt (id NUMBER(10) PRIMARY KEY, v VARCHAR2(200), nv NVARCHAR2(100), c CHAR(5), nc NCHAR(4), v1 VARCHAR2(1 CHAR))
+  - INSERT INTO txt VALUES (1, 'Zürich — "q" it''s 日本 😀', N'Ωμέγα ★ 😀', 'ab', N'ж', 'x')
+  - INSERT INTO txt VALUES (2, NULL, NULL, NULL, NULL, NULL)
+steps:
+  - session: a
+    sql:
+      - INSERT INTO txt VALUES (11, 'Zürich — "q" it''s 日本 😀', N'Ωμέγα ★ 😀', 'ab', N'ж', 'x')
+      - INSERT INTO txt VALUES (12, '', N'', '', N'', '')
+      - "INSERT INTO txt VALUES (13, 'tab' || CHR(9) || 'newline' || CHR(10) || 'end \\ backslash', N'\\', 'a''b', N'''', '''')"
+      - COMMIT
+  - session: a
+    sql: ["UPDATE txt SET v = 'v''2', nv = N'ü' WHERE id = 11", COMMIT]
+expect: { events: 6 }

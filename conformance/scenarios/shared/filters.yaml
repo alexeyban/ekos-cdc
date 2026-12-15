@@ -1,0 +1,18 @@
+name: filters
+description: column.exclude.list, skipped.operations and tombstones.on.delete=false.
+config:
+  column.exclude.list: "APP.FLT.SECRET"
+  skipped.operations: "u"
+  tombstones.on.delete: "false"
+tables: [FLT]
+setup:
+  - CREATE TABLE flt (id NUMBER(10) PRIMARY KEY, v VARCHAR2(10), secret VARCHAR2(10))
+  - INSERT INTO flt VALUES (1, 'seed', 'hidden')
+steps:
+  - session: a
+    sql: ["INSERT INTO flt VALUES (2, 'new', 'hidden')", COMMIT]
+  - session: a
+    sql: ["UPDATE flt SET v = 'skipped' WHERE id = 1", COMMIT]
+  - session: a
+    sql: ["DELETE FROM flt WHERE id = 2", COMMIT]
+expect: { events: 3 }

@@ -1,0 +1,19 @@
+name: kill-streaming
+description: kill -9 of ekos-cdc mid-transaction; no lost event, duplicates only in the replay window.
+databases: [oracle]
+live_only: true
+config: { snapshot.mode: no_data }
+tables: [KS]
+setup:
+  - CREATE TABLE ks (id NUMBER(10) PRIMARY KEY, note VARCHAR2(40))
+steps:
+  - session: a
+    sql: ["BEGIN FOR i IN 1..200 LOOP INSERT INTO ks VALUES (i, 'before kill'); COMMIT; END LOOP; END;"]
+  - session: b
+    sql: INSERT INTO ks VALUES (1000, 'open across the kill')
+  - fault: { kill: sut, restart_after_ms: 3000 }
+  - session: a
+    sql: ["BEGIN FOR i IN 201..400 LOOP INSERT INTO ks VALUES (i, 'after kill'); COMMIT; END LOOP; END;"]
+  - session: b
+    sql: ["UPDATE ks SET note = 'committed after restart' WHERE id = 1000", COMMIT]
+expect: { events: 402 }

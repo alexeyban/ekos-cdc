@@ -1,0 +1,28 @@
+name: keys
+description: Composite primary key, a table without a key, and message.key.columns on a keyless table.
+config:
+  message.key.columns: "APP.KEYED_BY_CONFIG:CODE"
+tables: [COMPOSITE, NOKEY, KEYED_BY_CONFIG]
+setup:
+  - CREATE TABLE composite (a NUMBER(5), b VARCHAR2(10), v VARCHAR2(10), PRIMARY KEY (a, b))
+  - CREATE TABLE nokey (a NUMBER(5), b VARCHAR2(10))
+  - CREATE TABLE keyed_by_config (code VARCHAR2(10), v NUMBER(5))
+  - INSERT INTO composite VALUES (1, 'x', 'seed')
+  - INSERT INTO nokey VALUES (1, 'seed')
+  - INSERT INTO keyed_by_config VALUES ('K1', 1)
+steps:
+  - session: a
+    sql:
+      - INSERT INTO composite VALUES (2, 'y', 'new')
+      - INSERT INTO nokey VALUES (2, 'new')
+      - INSERT INTO nokey VALUES (2, 'new')
+      - INSERT INTO keyed_by_config VALUES ('K2', 2)
+      - COMMIT
+  - session: a
+    sql:
+      - UPDATE composite SET v = 'changed' WHERE a = 1
+      - DELETE FROM nokey WHERE a = 1
+      - UPDATE keyed_by_config SET v = 3 WHERE code = 'K2'
+      - DELETE FROM keyed_by_config WHERE code = 'K1'
+      - COMMIT
+expect: { events: 13 }

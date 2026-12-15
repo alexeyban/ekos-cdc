@@ -1,0 +1,15 @@
+name: basic-crud
+description: Snapshot of two rows, then insert, update, delete (with tombstone), each committed alone.
+tables: [INV]
+setup:
+  - CREATE TABLE inv (id NUMBER(10) PRIMARY KEY, total NUMBER(12,2), note VARCHAR2(100))
+  - INSERT INTO inv VALUES (1, 10.50, 'seed one')
+  - INSERT INTO inv VALUES (2, 20.00, 'seed two')
+steps:
+  - session: a
+    sql: ["INSERT INTO inv VALUES (3, 7.25, 'new')", COMMIT]
+  - session: a
+    sql: ["UPDATE inv SET total = 11, note = 'changed' WHERE id = 1", COMMIT]
+  - session: a
+    sql: ["DELETE FROM inv WHERE id = 2", COMMIT]
+expect: { events: 6 }

@@ -1,0 +1,37 @@
+name: ddl-during-lag
+# Debezium runs with log.mining.strategy=hybrid here: with its default (online_catalog) Debezium 3.7.1
+# stops with "Oracle LogMiner is unable to re-construct the SQL" whenever a row written before the DDL
+# is mined after it (seen 2026-12-15 in both scenarios). ekos-cdc's hybrid decoding is always on.
+description: >-
+  ekos-cdc is down while ADD COLUMN and DROP COLUMN both happen; on restart LogMiner (online catalog)
+  returns the rows written under the intermediate versions as COL n / HEXTORAW, and ekos-cdc decodes
+  them through its schema history (RFC 0302 §5). Debezium keeps up throughout.
+databases: [oracle]
+live_only: true
+config: { snapshot.mode: no_data, log.mining.strategy: hybrid }
+tables: [LAG1]
+setup:
+  - CREATE TABLE lag1 (id NUMBER(10) PRIMARY KEY, a VARCHAR2(20), b VARCHAR2(20), n NUMBER(12,2), d DATE)
+steps:
+  - session: a
+    sql: ["INSERT INTO lag1 VALUES (1, 'a1', 'b1', 1.5, DATE '2026-12-15')", COMMIT]
+  - sleep_ms: 3000
+  - fault:
+      kill: sut
+      restart_after_ms: 2000
+      while_down:
+        - session: a
+          sql: ["UPDATE lag1 SET a = 'a1-changed' WHERE id = 1", COMMIT]
+        - session: a
+          sql: "ALTER TABLE lag1 ADD (extra VARCHAR2(20))"
+        - sleep_ms: 2000
+        - session: a
+          sql: ["INSERT INTO lag1 VALUES (2, 'a2', 'b2', -7.25, DATE '2000-01-01', 'x2')", COMMIT]
+        - session: a
+          sql: "ALTER TABLE lag1 DROP COLUMN b"
+        - sleep_ms: 2000
+        - session: a
+          sql: ["INSERT INTO lag1 VALUES (3, 'a3', 0.01, NULL, 'x3')", COMMIT]
+  - session: a
+    sql: ["UPDATE lag1 SET extra = 'set' WHERE id = 1", COMMIT]
+expect: { events: 5 }
