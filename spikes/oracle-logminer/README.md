@@ -52,6 +52,6 @@ scripts/test-all.sh                           # everything from a fresh database
 every case, the snapshot case, `scripts/check.py` (the expected output of each case), offline replay of every
 recording, the restart test and the measurements; it exits non-zero on the first failure.
 
-The snapshot case and the measurements are command sequences; they are written out in `FINDINGS.md`.
+The snapshot case and the measurements have no script of their own; `scripts/test-all.sh` shows their command sequences.
 
 `docker compose down -v` removes the database and its data.
