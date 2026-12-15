@@ -1,0 +1,23 @@
+# P1.1 spike database: Oracle Database Free 23ai (gvenzl's image — public, no Oracle account).
+# Local only: the password is deliberately weak and the port is bound to loopback.
+#   docker compose up -d && ./db/prepare.sh
+#   docker compose down -v        # -v also drops the data
+services:
+  oracle:
+    image: gvenzl/oracle-free:23-slim
+    container_name: ekos-cdc-spike-oracle
+    environment:
+      ORACLE_PASSWORD: ekos-local-only
+      TZ: UTC
+    ports:
+      - "127.0.0.1:51523:1521"
+    volumes:
+      - oradata:/opt/oracle/oradata
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 60s
+volumes:
+  oradata:

@@ -1,0 +1,9 @@
+segment 1 killed at position {"resume_scn":2298773,"last_commit_scn":2298881,"xids_at_last_commit":["09001B009B020000"],"snapshot_scn":0}
+segment 2 killed at position {"resume_scn":2298773,"last_commit_scn":2299390,"xids_at_last_commit":["02000B008A020000"],"snapshot_scn":0}
+segment 3 killed at position {"resume_scn":2298773,"last_commit_scn":2299988,"xids_at_last_commit":["0800030062020000"],"snapshot_scn":0}
+segment 4 killed at position {"resume_scn":2298773,"last_commit_scn":2300701,"xids_at_last_commit":["0400090055020000"],"snapshot_scn":0}
+segment 5 killed at position {"resume_scn":2301548,"last_commit_scn":2301546,"xids_at_last_commit":["0400010056020000"],"snapshot_scn":0}
+segment 6 killed at position {"resume_scn":2302286,"last_commit_scn":2302284,"xids_at_last_commit":["0400170056020000"],"snapshot_scn":0}
+segment 7 killed at position {"resume_scn":2303103,"last_commit_scn":2303101,"xids_at_last_commit":["050001006A020000"],"snapshot_scn":0}
+segment 8 killed at position {"resume_scn":2303418,"last_commit_scn":2303380,"xids_at_last_commit":["05000A006A020000"],"snapshot_scn":0}
+{"summary":{"seconds":0.072719135,"windows":1,"rows_per_sec":0.0,"peak_rss_kb":37648,"stats":{"rows":0,"emitted_tx":0,"emitted_events":0,"skipped_replayed_tx":0,"rolled_back_tx":0,"undone_rows":0,"undo_without_match":0,"partial_tx":0,"parse_errors":0,"max_open_tx":0},"open_tx":0,"position":{"resume_scn":2303431,"last_commit_scn":2303380,"xids_at_last_commit":["05000A006A020000"],"snapshot_scn":0}}}

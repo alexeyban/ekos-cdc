@@ -1,0 +1,1 @@
+{"scn":"2296187","commit_scn":"2296188","txId":"0a00020053020000","ts":"2026-12-15T19:45:55","schema":"APP","table":"INV","user_name":"APP","redo_thread":1,"row_id":"AAAR//AAYAAAAALAAB","rs_id":"0x00000c.000049b8.0010","ssn":1,"op":"c","before":null,"after":{"ID":"210","TOTAL":"1","NOTE":"after rollback"}}

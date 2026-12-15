@@ -1,0 +1,1 @@
+{"scn":"2726344","commit_scn":"2726430","txId":"04000e0046040000","ts":"2026-12-15T19:54:22","schema":"APP","table":"INV","user_name":"APP","redo_thread":1,"row_id":"AAAR//AAYAAAAALAAF","rs_id":"0x000029.00002cc4.0010","ssn":0,"op":"u","before":{"ID":"1000","TOTAL":"1002","NOTE":"committed after snapshot"},"after":{"ID":"1000","TOTAL":"1003","NOTE":"committed after snapshot"}}
