@@ -331,7 +331,13 @@ pub fn run(
                 }
                 Ok(record::read_all(&consumer, std::slice::from_ref(&topic))?
                     .iter()
-                    .any(|r| r.value["payload"]["after"]["LABEL"] == json!("start")))
+                    // A streamed insert, not a snapshot row: a `start` row the snapshot read says
+                    // nothing about streaming, and with several databases the tool may still be
+                    // snapshotting another one.
+                    .any(|r| {
+                        r.value["payload"]["after"]["LABEL"] == json!("start")
+                            && r.value["payload"]["op"] == json!("c")
+                    }))
             };
             let r_ok = !use_ref || seen(&rp)?;
             let s_ok = !use_sut || seen(&sp)?;

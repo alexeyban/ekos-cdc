@@ -264,6 +264,23 @@ impl Connector {
                 self.cfg.lock_timeout_ms
             ),
         };
+        // A database whose capture job has not run yet has no maximum LSN: wait for it before the
+        // snapshot transaction opens (inside it, the wait deadlocks with the capture job itself).
+        // Debezium would snapshot at no position and stream every change table from its start.
+        let mut waited = 0u32;
+        while max_lsn(&mut sc, db).await?.is_none() {
+            if self.stopping() {
+                bail!("stopped while waiting for the capture job's first LSN");
+            }
+            if waited.is_multiple_of(15) {
+                tracing::warn!(
+                    database = db,
+                    "no maximum LSN yet: waiting for the capture job (is SQL Server Agent running?)"
+                );
+            }
+            waited += 1;
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
         conn::exec(&mut sc, &begin).await?;
         if matches!(iso, Isolation::RepeatableRead | Isolation::Exclusive) {
             for id in &order {
@@ -281,7 +298,7 @@ impl Connector {
         }
         let max = max_lsn(&mut sc, db)
             .await?
-            .context("no maximum LSN: the capture job has recorded nothing yet (is SQL Server Agent running?)")?;
+            .context("no maximum LSN inside the snapshot transaction")?;
         if iso == Isolation::RepeatableRead {
             conn::exec(&mut sc, "ROLLBACK TRANSACTION dbz_schema_snapshot").await?;
         }
