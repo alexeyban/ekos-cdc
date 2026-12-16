@@ -1,0 +1,13 @@
+name: types-binary-hex
+description: binary.handling.mode=hex, including the LOB placeholder in an update's before image.
+databases: [sqlserver]
+config: { binary.handling.mode: hex, snapshot.mode: no_data }
+tables: [BINH]
+setup:
+  - CREATE TABLE APP.BINH (ID int PRIMARY KEY, VB varbinary(10), VBMAX varbinary(max))
+steps:
+  - session: a
+    sql: ["INSERT INTO BINH VALUES (1, 0xCAFE, 0xDEADBEEF)", COMMIT]
+  - session: a
+    sql: ["UPDATE BINH SET VB = 0x0B WHERE ID = 1", COMMIT]
+expect: { events: 2 }

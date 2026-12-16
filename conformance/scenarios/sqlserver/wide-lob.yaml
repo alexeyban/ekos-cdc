@@ -1,0 +1,19 @@
+name: wide-lob
+description: varchar(max), nvarchar(max), varbinary(max) and xml values above 8 KB (off-row storage).
+databases: [sqlserver]
+config: { snapshot.mode: no_data }
+tables: [WIDE]
+setup:
+  - CREATE TABLE APP.WIDE (ID int PRIMARY KEY, VM varchar(max), NVM nvarchar(max), VBM varbinary(max), X xml, NOTE varchar(10))
+steps:
+  - session: a
+    sql:
+      - "INSERT INTO WIDE VALUES (1, REPLICATE(CAST('abcdefghij' AS varchar(max)), 2000), REPLICATE(CAST(N'жщ' AS nvarchar(max)), 6000), CAST(REPLICATE(CAST('x' AS varchar(max)), 9000) AS varbinary(max)), CAST('<r>' + REPLICATE(CAST('<i>v</i>' AS varchar(max)), 2000) + '</r>' AS xml), 'n')"
+      - COMMIT
+  - session: a
+    sql: ["UPDATE WIDE SET NOTE = 'changed' WHERE ID = 1", COMMIT]
+  - session: a
+    sql: ["UPDATE WIDE SET VM = REPLICATE(CAST('z' AS varchar(max)), 20000) WHERE ID = 1", COMMIT]
+  - session: a
+    sql: ["DELETE FROM WIDE WHERE ID = 1", COMMIT]
+expect: { events: 5 }

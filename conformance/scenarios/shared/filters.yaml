@@ -4,10 +4,15 @@ config:
   column.exclude.list: "APP.FLT.SECRET"
   skipped.operations: "u"
   tombstones.on.delete: "false"
+databases: [oracle, sqlserver]
 tables: [FLT]
 setup:
-  - CREATE TABLE flt (id NUMBER(10) PRIMARY KEY, v VARCHAR2(10), secret VARCHAR2(10))
-  - INSERT INTO flt VALUES (1, 'seed', 'hidden')
+  oracle:
+    - CREATE TABLE flt (id NUMBER(10) PRIMARY KEY, v VARCHAR2(10), secret VARCHAR2(10))
+    - INSERT INTO flt VALUES (1, 'seed', 'hidden')
+  sqlserver:
+    - CREATE TABLE APP.FLT (ID int PRIMARY KEY, V varchar(10), SECRET varchar(10))
+    - INSERT INTO APP.FLT VALUES (1, 'seed', 'hidden')
 steps:
   - session: a
     sql: ["INSERT INTO flt VALUES (2, 'new', 'hidden')", COMMIT]

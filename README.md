@@ -1,7 +1,7 @@
 # ekos-cdc
 
 Change data capture in one Rust binary, with output a Debezium consumer cannot tell apart from
-Debezium's own. The first connector reads Oracle through LogMiner.
+Debezium's own. Connectors: Oracle through LogMiner, and SQL Server through its CDC change tables.
 
 - **Drop-in for Debezium consumers.** Same topics, keys, envelope, logical types, tombstones, headers and
   schema-change events as Debezium 3.7.1.Final, checked event by event against Debezium itself.
@@ -11,19 +11,25 @@ Debezium's own. The first connector reads Oracle through LogMiner.
 - **At-least-once with exact resume.** Offsets are committed only after the sink acknowledged; a restart
   resumes inside a transaction. Offsets use Debezium's keys, so you can move from Debezium and back.
 - **Part of EKOS** ([alexeyban/EKOS](https://github.com/alexeyban/EKOS)), useful without it. Design: EKOS
-  RFC 0300 (architecture), RFC 0301 (conformance harness), RFC 0302 (Oracle connector).
+  RFC 0300 (architecture), RFC 0301 (conformance harness), RFC 0302 (Oracle connector), RFC 0305 (SQL
+  Server connector).
 
 ## Status
 
 | | |
 | --- | --- |
 | Oracle on LogMiner | v0.1: snapshot and streaming, CDB/PDB, 19c+ (tested on Oracle Database Free 23.26) |
-| Conformance | 17 of 17 scenarios identical to Debezium 3.7.1, event by event, no accepted differences, incremental snapshots included: [COMPATIBILITY.md](COMPATIBILITY.md) |
-| Performance | one run each, same host and load (100,000 transactions): all events in Kafka 13.2 s vs Debezium's 17.4 s; peak memory 178 MiB vs 952 MiB for the Kafka Connect container ([details](COMPATIBILITY.md#performance)) |
+| SQL Server on CDC | snapshot (five isolation modes) and streaming, `direct` and `function` query modes, several databases, capture-instance switching; 2019 and 2022 (tested on SQL Server 2022 Developer); no native client |
+| Conformance | Oracle 17 of 17, SQL Server 29 of 29 scenarios identical to Debezium 3.7.1, event by event, no accepted differences: [COMPATIBILITY.md](COMPATIBILITY.md) |
+| End to end | AdventureWorks2022 on SQL Server into Kafka and Iceberg bronze, 68 of 68 tables reconciled row by row: [demo/adventureworks](demo/adventureworks/README.md) |
+| Performance | one run each, same host and load (100,000 transactions): all events in Kafka 13.2 s vs Debezium's 17.4 s; peak memory 178 MiB vs 952 MiB for the Kafka Connect container ([details](COMPATIBILITY.md#performance-oracle)) |
 | Sinks | stdout, file, Kafka, HTTP, and Iceberg (ekos-lakehouse bronze, idempotent by position: [configuration](docs/configuration.md#the-iceberg-sink-ekossinktypeiceberg)) |
-| Not yet | RAC (modelled, not tested), `lob.enabled=true`, Avro / schema registry, transaction metadata topic, SQL Server / MySQL / PostgreSQL connectors |
+| Not yet | Oracle RAC (modelled, not tested), `lob.enabled=true`; SQL Server incremental snapshots, Entra ID logins; Avro / schema registry, transaction metadata topic; MySQL / PostgreSQL connectors |
 
 ## Quick start
+
+For SQL Server, skip step 1 and use `connector.class=io.debezium.connector.sqlserver.SqlServerConnector`
+with `database.names`; [the keys](docs/configuration.md#sql-server).
 
 1. Install [Oracle Instant Client](https://www.oracle.com/database/technologies/instant-client.html)
    (Basic or Basic Light, 19 or later) and put it on `LD_LIBRARY_PATH`. ekos-cdc builds without it;
@@ -77,8 +83,10 @@ Other sinks: `ekos.sink.type=stdout` (JSON lines), `file` (`ekos.sink.file.path`
 | `cdc-state` | Offset and schema-history stores |
 | `cdc-sinks` | stdout, file, Kafka (`rdkafka`, idempotent producer), HTTP |
 | `cdc-connector-oracle` | LogMiner mining loop, `SQL_REDO` parser, Oracle storage-format decoder, schema history, snapshot |
+| `cdc-connector-sqlserver` | Change-table reader (direct and function modes, merge by LSN), snapshot with Debezium's isolation modes, capture-instance history, type map, preflight |
+| `cdc-sink-iceberg` | The bronze sink (RFC 0303) |
+| `cdc-conformance` | The harness (`cdc-conf`): Debezium and ekos-cdc side by side, per database |
 | `ekos-cdc` | The binary |
-| `cdc-conformance` | The harness (`cdc-conf`) |
 
 `spikes/oracle-logminer/` is the P1.1 spike that preceded the connector (its `FINDINGS.md` fed RFC 0302);
 `docs/spikes/` holds its brief.

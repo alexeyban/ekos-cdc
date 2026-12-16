@@ -4,42 +4,38 @@ use crate::compare::{self, Accepted, Mode, Report};
 use crate::record::{self, Rec};
 use crate::scenario::{Scenario, Step};
 use anyhow::{Context, Result, bail};
-use oracle::Connection;
 use serde_json::{Value as Json, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const SENTINEL: &str = "CONF_SENTINEL";
+pub use crate::db::SENTINEL;
+use crate::db::{self, Db, Endpoints, Kind};
 
-/// Where things are. Defaults match `conformance/compose/oracle.yaml`.
+/// Where things are and which database the run is for.
 #[derive(Debug, Clone)]
 pub struct Env {
-    pub connect_url: String,
-    pub kafka_external: String,
-    pub kafka_internal: String,
-    pub oracle_host_internal: String,
-    pub oracle_host_external: String,
-    pub oracle_port_external: u16,
-    pub system_password: String,
+    pub kind: Kind,
+    pub endpoints: Endpoints,
     pub sut_bin: Option<PathBuf>,
     pub debezium_version: String,
 }
 
-impl Default for Env {
-    fn default() -> Self {
+impl Env {
+    pub fn new(kind: Kind) -> Env {
         Env {
-            connect_url: "http://127.0.0.1:58083".into(),
-            kafka_external: "127.0.0.1:59092".into(),
-            kafka_internal: "kafka:29092".into(),
-            oracle_host_internal: "oracle".into(),
-            oracle_host_external: "127.0.0.1".into(),
-            oracle_port_external: 51524,
-            system_password: "ekos-local-only".into(),
+            kind,
+            endpoints: Endpoints::for_kind(kind),
             sut_bin: None,
             debezium_version: "3.7.1.Final".into(),
         }
+    }
+}
+
+impl Default for Env {
+    fn default() -> Self {
+        Env::new(Kind::Oracle)
     }
 }
 
@@ -53,105 +49,30 @@ pub enum RunMode {
     Golden,
 }
 
-impl Env {
-    fn pdb(&self) -> String {
-        format!(
-            "//{}:{}/FREEPDB1",
-            self.oracle_host_external, self.oracle_port_external
-        )
-    }
-    fn root(&self) -> String {
-        format!(
-            "//{}:{}/FREE",
-            self.oracle_host_external, self.oracle_port_external
-        )
-    }
-}
-
-fn exec(c: &Connection, sql: &str) -> Result<()> {
-    let t = sql.trim();
-    let upper = t.to_ascii_uppercase();
-    // A PL/SQL block needs its final `;`; a plain statement must not have one.
-    let s = if upper.starts_with("BEGIN") || upper.starts_with("DECLARE") {
-        t
-    } else {
-        t.trim_end_matches(';')
-    };
-    match s.to_ascii_uppercase().as_str() {
-        "COMMIT" => c.commit()?,
-        "ROLLBACK" => c.rollback()?,
-        _ => {
-            c.execute(s, &[])
-                .with_context(|| format!("SQL failed: {s}"))?;
-        }
-    }
-    Ok(())
-}
-
-fn table_list(s: &Scenario) -> String {
-    s.tables
-        .iter()
-        .map(|t| format!("APP.{}", t.to_uppercase()))
-        .chain([format!("APP.{SENTINEL}")])
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-fn setup(env: &Env, s: &Scenario) -> Result<()> {
-    let c = Connection::connect("app", "app", env.pdb()).context("connect app@FREEPDB1")?;
-    for t in s.tables.iter().map(String::as_str).chain([SENTINEL]) {
-        let _ = c.execute(&format!("DROP TABLE {t} PURGE"), &[]);
-    }
-    exec(
-        &c,
-        &format!("CREATE TABLE {SENTINEL} (id NUMBER(10) PRIMARY KEY, label VARCHAR2(20))"),
-    )?;
-    for st in &s.setup {
-        exec(&c, st)?;
-    }
-    for t in s.tables.iter().map(String::as_str).chain([SENTINEL]) {
-        exec(
-            &c,
-            &format!("ALTER TABLE {t} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS"),
-        )?;
-    }
-    c.commit()?;
-    Ok(())
-}
-
-fn common_config(s: &Scenario) -> BTreeMap<String, String> {
-    let mut m = BTreeMap::new();
-    m.insert(
-        "connector.class".into(),
-        "io.debezium.connector.oracle.OracleConnector".into(),
-    );
-    m.insert("database.dbname".into(), "FREE".into());
-    m.insert("database.pdb.name".into(), "FREEPDB1".into());
-    m.insert("table.include.list".into(), table_list(s));
-    for (k, v) in &s.config {
-        m.insert(k.clone(), v.clone());
-    }
+fn common_config(db: &dyn Db, s: &Scenario) -> BTreeMap<String, String> {
+    let mut m = db.common_config(s);
+    m.extend(s.config_for_db(db.kind().name()));
     m
 }
 
-fn start_ref(env: &Env, s: &Scenario, prefix: &str) -> Result<()> {
-    let mut cfg = common_config(s);
+fn start_ref(env: &Env, db: &dyn Db, s: &Scenario, prefix: &str) -> Result<()> {
+    let mut cfg = common_config(db, s);
     cfg.insert("tasks.max".into(), "1".into());
-    cfg.insert("database.hostname".into(), env.oracle_host_internal.clone());
-    cfg.insert("database.port".into(), "1521".into());
-    cfg.insert("database.user".into(), "c##dbzuser".into());
-    cfg.insert("database.password".into(), "dbz".into());
+    cfg.extend(db.ref_connection());
     cfg.insert("topic.prefix".into(), prefix.into());
     cfg.insert(
         "schema.history.internal.kafka.bootstrap.servers".into(),
-        env.kafka_internal.clone(),
+        env.endpoints.kafka_internal.clone(),
     );
     cfg.insert(
         "schema.history.internal.kafka.topic".into(),
         format!("{prefix}.schemahistory"),
     );
     let r = reqwest::blocking::Client::new()
-        .put(format!("{}/connectors/{prefix}/config", env.connect_url))
+        .put(format!(
+            "{}/connectors/{prefix}/config",
+            env.endpoints.connect_url
+        ))
         .json(&cfg)
         .send()?;
     if !r.status().is_success() {
@@ -162,14 +83,16 @@ fn start_ref(env: &Env, s: &Scenario, prefix: &str) -> Result<()> {
 
 fn stop_ref(env: &Env, prefix: &str) {
     let _ = reqwest::blocking::Client::new()
-        .delete(format!("{}/connectors/{prefix}", env.connect_url))
+        .delete(format!("{}/connectors/{prefix}", env.endpoints.connect_url))
         .send();
 }
 
 fn ref_offset(env: &Env, prefix: &str) -> Result<Option<Json>> {
-    let st: Json =
-        reqwest::blocking::get(format!("{}/connectors/{prefix}/status", env.connect_url))?
-            .json()?;
+    let st: Json = reqwest::blocking::get(format!(
+        "{}/connectors/{prefix}/status",
+        env.endpoints.connect_url
+    ))?
+    .json()?;
     if st["tasks"][0]["state"] == json!("FAILED") {
         bail!(
             "Debezium task failed: {}",
@@ -182,9 +105,11 @@ fn ref_offset(env: &Env, prefix: &str) -> Result<Option<Json>> {
                 .join(" | ")
         );
     }
-    let o: Json =
-        reqwest::blocking::get(format!("{}/connectors/{prefix}/offsets", env.connect_url))?
-            .json()?;
+    let o: Json = reqwest::blocking::get(format!(
+        "{}/connectors/{prefix}/offsets",
+        env.endpoints.connect_url
+    ))?
+    .json()?;
     Ok(o["offsets"]
         .as_array()
         .and_then(|a| a.first())
@@ -241,16 +166,13 @@ impl Drop for Sut {
     }
 }
 
-fn start_sut(env: &Env, s: &Scenario, prefix: &str, dir: &Path) -> Result<Sut> {
+fn start_sut(env: &Env, db: &dyn Db, s: &Scenario, prefix: &str, dir: &Path) -> Result<Sut> {
     let bin = env
         .sut_bin
         .clone()
         .context("--sut-bin is required for live and golden runs")?;
-    let mut cfg = common_config(s);
-    cfg.insert("database.hostname".into(), env.oracle_host_external.clone());
-    cfg.insert("database.port".into(), env.oracle_port_external.to_string());
-    cfg.insert("database.user".into(), "c##ekoscdc".into());
-    cfg.insert("database.password".into(), "ekoscdc".into());
+    let mut cfg = common_config(db, s);
+    cfg.extend(db.sut_connection());
     cfg.insert("topic.prefix".into(), prefix.into());
     cfg.insert(
         "offset.storage.file.filename".into(),
@@ -263,7 +185,7 @@ fn start_sut(env: &Env, s: &Scenario, prefix: &str, dir: &Path) -> Result<Sut> {
     cfg.insert("ekos.sink.type".into(), "kafka".into());
     cfg.insert(
         "ekos.sink.kafka.bootstrap.servers".into(),
-        env.kafka_external.clone(),
+        env.endpoints.kafka_external.clone(),
     );
     let text: String = cfg.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
     let config = dir.join("sut.properties");
@@ -278,30 +200,18 @@ fn start_sut(env: &Env, s: &Scenario, prefix: &str, dir: &Path) -> Result<Sut> {
     Ok(sut)
 }
 
-fn run_steps(
-    env: &Env,
-    steps: &[Step],
-    sessions: &mut HashMap<String, Connection>,
-    admin: &Connection,
-    sut: &mut Option<Sut>,
-) -> Result<()> {
+fn run_steps(db: &mut dyn Db, steps: &[Step], sut: &mut Option<Sut>) -> Result<()> {
+    let name = db.kind().name();
     for step in steps {
         match step {
             Step::Session { session, sql } => {
-                if !sessions.contains_key(session) {
-                    sessions.insert(
-                        session.clone(),
-                        Connection::connect("app", "app", env.pdb())?,
-                    );
-                }
-                let c = &sessions[session];
-                for st in sql.statements() {
-                    exec(c, &st)?;
+                for st in sql.statements_for(name) {
+                    db.session(session, &st)?;
                 }
             }
             Step::Admin { admin: sql } => {
-                for st in sql.statements() {
-                    exec(admin, &st)?;
+                for st in sql.statements_for(name) {
+                    db.admin(&st)?;
                 }
             }
             Step::Sleep { sleep_ms } => std::thread::sleep(Duration::from_millis(*sleep_ms)),
@@ -310,7 +220,7 @@ fn run_steps(
                 if let Some(x) = sut.as_mut() {
                     x.kill();
                 }
-                run_steps(env, &fault.while_down, sessions, admin, sut)?;
+                run_steps(db, &fault.while_down, sut)?;
                 std::thread::sleep(Duration::from_millis(fault.restart_after_ms));
                 if let Some(x) = sut.as_mut() {
                     x.spawn()?;
@@ -323,11 +233,12 @@ fn run_steps(
 
 fn wait_for_sentinel(
     c: &rdkafka::consumer::BaseConsumer,
+    topic: &str,
     prefix: &str,
     label: &str,
     timeout: Duration,
 ) -> Result<()> {
-    let topic = format!("{prefix}.APP.{SENTINEL}");
+    let topic = topic.to_string();
     let deadline = Instant::now() + timeout;
     loop {
         let topics = record::topics_for(c, prefix)?;
@@ -382,14 +293,16 @@ pub fn run(
     let dir = out.join(format!("{}-{id}", s.name));
     std::fs::create_dir_all(&dir)?;
     eprintln!("[{}] setup", s.name);
-    setup(env, s)?;
+    let mut database = db::open(env.kind, &env.endpoints)?;
+    let db: &mut dyn Db = database.as_mut();
+    db.setup(s)?;
     let use_ref = mode != RunMode::Golden;
     let use_sut = mode != RunMode::Record;
     if use_ref {
-        start_ref(env, s, &rp)?;
+        start_ref(env, db, s, &rp)?;
     }
     let mut sut = if use_sut {
-        Some(start_sut(env, s, &sp, &dir)?)
+        Some(start_sut(env, db, s, &sp, &dir)?)
     } else {
         None
     };
@@ -398,8 +311,7 @@ pub fn run(
         // A `start` row every 2 s until each tool has emitted one: proves the snapshot is over and
         // streaming has begun, whatever the snapshot mode (with `no_data`, Debezium commits no offset
         // until it has an event). The sentinel topic is not compared.
-        let consumer = record::consumer(&env.kafka_external)?;
-        let marker = Connection::connect("app", "app", env.pdb())?;
+        let consumer = record::consumer(&env.endpoints.kafka_external)?;
         let deadline = Instant::now() + Duration::from_secs(400);
         let mut n = 0;
         loop {
@@ -410,14 +322,10 @@ pub fn run(
                 x.check_alive()?;
             }
             n += 1;
-            exec(
-                &marker,
-                &format!("INSERT INTO {SENTINEL} VALUES ({}, 'start')", 1000 + n),
-            )?;
-            marker.commit()?;
+            db.marker(1000 + n, "start")?;
             std::thread::sleep(Duration::from_secs(2));
             let seen = |p: &str| -> Result<bool> {
-                let topic = format!("{p}.APP.{SENTINEL}");
+                let topic = db.sentinel_topic(p);
                 if !record::topics_for(&consumer, p)?.contains(&topic) {
                     return Ok(false);
                 }
@@ -435,23 +343,21 @@ pub fn run(
             }
         }
         eprintln!("[{}] workload", s.name);
-        let mut sessions: HashMap<String, Connection> = HashMap::new();
-        let admin = Connection::connect("system", &env.system_password, env.root())?;
-        run_steps(env, &s.steps, &mut sessions, &admin, &mut sut)?;
-        for (_, c) in sessions {
-            let _ = c.rollback();
-        }
-        exec(
-            &marker,
-            &format!("INSERT INTO {SENTINEL} VALUES (2, 'end')"),
-        )?;
-        marker.commit()?;
+        run_steps(db, &s.steps, &mut sut)?;
+        db.end_sessions();
+        db.marker(2, "end")?;
         eprintln!("[{}] quiesce", s.name);
         for p in [use_ref.then_some(&rp), use_sut.then_some(&sp)]
             .into_iter()
             .flatten()
         {
-            wait_for_sentinel(&consumer, p, "end", Duration::from_secs(240))?;
+            wait_for_sentinel(
+                &consumer,
+                &db.sentinel_topic(p),
+                p,
+                "end",
+                Duration::from_secs(240),
+            )?;
         }
         let ref_recs = if use_ref {
             let r = record::read_all(&consumer, &record::topics_for(&consumer, &rp)?)?;
@@ -460,7 +366,7 @@ pub fn run(
         } else {
             let g = golden_root
                 .join(&env.debezium_version)
-                .join("oracle")
+                .join(env.kind.name())
                 .join(&s.name)
                 .join("ref.jsonl");
             record::read_jsonl(&g)
@@ -474,7 +380,7 @@ pub fn run(
         if mode == RunMode::Record {
             let g = golden_root
                 .join(&env.debezium_version)
-                .join("oracle")
+                .join(env.kind.name())
                 .join(&s.name);
             std::fs::create_dir_all(&g)?;
             record::write_jsonl(&g.join("ref.jsonl"), &ref_recs)?;
@@ -511,8 +417,22 @@ pub fn run(
             } else {
                 Mode::Live
             };
-            let mut a = compare::normalise(&ref_recs, &ref_prefix, cmp_mode, &applies, &mut hits);
-            let mut b = compare::normalise(&sut_recs, &sp, cmp_mode, &applies, &mut hits);
+            let mut a = compare::normalise(
+                &ref_recs,
+                &ref_prefix,
+                cmp_mode,
+                &applies,
+                &mut hits,
+                &s.golden_ignore,
+            );
+            let mut b = compare::normalise(
+                &sut_recs,
+                &sp,
+                cmp_mode,
+                &applies,
+                &mut hits,
+                &s.golden_ignore,
+            );
             if s.steps.iter().any(|st| matches!(st, Step::Fault { .. })) {
                 a = compare::dedupe(a);
                 b = compare::dedupe(b);
@@ -536,15 +456,15 @@ pub fn run(
         x.kill();
     }
     let report = result?;
-    write_report(&dir, s, mode, &report)?;
+    write_report(&dir, s, env.kind.name(), mode, &report)?;
     Ok(Outcome { report, dir })
 }
 
-fn write_report(dir: &Path, s: &Scenario, mode: RunMode, r: &Report) -> Result<()> {
+fn write_report(dir: &Path, s: &Scenario, database: &str, mode: RunMode, r: &Report) -> Result<()> {
     std::fs::write(
         dir.join("report.json"),
         serde_json::to_vec_pretty(&json!({
-            "scenario": s.name, "mode": format!("{mode:?}"), "passed": r.passed(), "report": r
+            "scenario": s.name, "database": database, "mode": format!("{mode:?}"), "passed": r.passed(), "report": r
         }))?,
     )?;
     let mut md = format!(

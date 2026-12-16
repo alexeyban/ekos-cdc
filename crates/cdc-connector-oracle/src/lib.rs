@@ -297,6 +297,7 @@ pub fn envelope_builder(cfg: &OracleConfig) -> EnvelopeBuilder {
         connector_name: "oracle".into(),
         run_id,
         own_version: cdc_core::VERSION.into(),
+        topic_includes_database: false,
     }
 }
 

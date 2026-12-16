@@ -1,0 +1,18 @@
+name: merge
+description: One MERGE statement that inserts, updates and deletes in one transaction.
+databases: [sqlserver]
+config: { snapshot.mode: no_data }
+tables: [MRG]
+setup:
+  - CREATE TABLE APP.MRG (ID int PRIMARY KEY, V varchar(10))
+  - INSERT INTO APP.MRG VALUES (1, 'keep'), (2, 'update'), (3, 'delete')
+steps:
+  - session: a
+    sql:
+      - >-
+        MERGE MRG AS t USING (VALUES (2, 'updated'), (4, 'inserted')) AS s(ID, V) ON t.ID = s.ID
+        WHEN MATCHED THEN UPDATE SET V = s.V
+        WHEN NOT MATCHED BY TARGET THEN INSERT (ID, V) VALUES (s.ID, s.V)
+        WHEN NOT MATCHED BY SOURCE AND t.ID = 3 THEN DELETE;
+      - COMMIT
+expect: { events: 4 }

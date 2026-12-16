@@ -141,6 +141,8 @@ impl Ordinals {
 
 const POSITION_FIELDS: &[(&str, &str)] = &[
     ("scn", "scn"),
+    ("commit_lsn", "lsn"),
+    ("change_lsn", "lsn"),
     ("commit_scn", "scn"),
     ("start_scn", "scn"),
     ("txId", "tx"),
@@ -160,6 +162,7 @@ pub fn normalise(
     mode: Mode,
     accepted: &[&Accepted],
     hits: &mut [usize],
+    golden_ignore: &[String],
 ) -> Vec<Json> {
     let mut ord = Ordinals {
         maps: HashMap::new(),
@@ -203,7 +206,8 @@ pub fn normalise(
                 .and_then(Json::as_object_mut)
             {
                 if snapshot {
-                    for f in ["scn", "ts_ms", "ts_us", "ts_ns", "snapshot"] {
+                    // `commit_lsn`: SQL Server's snapshot position (EKOS RFC 0305).
+                    for f in ["scn", "commit_lsn", "ts_ms", "ts_us", "ts_ns", "snapshot"] {
                         if src.contains_key(f) {
                             src.insert(f.into(), json!("<snapshot>"));
                         }
@@ -218,10 +222,32 @@ pub fn normalise(
                         }
                     }
                 }
+                // SQL Server's source times are commit times at millisecond precision: whether two
+                // commits share a millisecond differs from run to run, so a recording can only say
+                // that a time is there (EKOS RFC 0305).
+                if mode == Mode::Golden && src.get("connector") == Some(&json!("sqlserver")) {
+                    for f in ["ts_ms", "ts_us", "ts_ns"] {
+                        if src.get(f).is_some_and(|v| !v.is_null()) {
+                            src.insert(f.into(), json!("<time>"));
+                        }
+                    }
+                }
                 if mode == Mode::Golden {
                     for (f, class) in POSITION_FIELDS {
                         if let Some(v) = src.get(*f).cloned() {
                             src.insert((*f).into(), ord.get(class, &v));
+                        }
+                    }
+                }
+            }
+            if mode == Mode::Golden {
+                for f in golden_ignore {
+                    for side in ["before", "after"] {
+                        if let Some(row) = doc["value"]["payload"]
+                            .get_mut(side)
+                            .and_then(Json::as_object_mut)
+                        {
+                            row.shift_remove(f.as_str());
                         }
                     }
                 }
@@ -250,20 +276,30 @@ pub fn check_snapshot_markers(recs: &[Rec], who: &str) -> Vec<String> {
                 .unwrap_or(""),
         );
     }
-    let all: Vec<&str> = by_topic.values().flatten().copied().collect();
-    if all.is_empty() {
+    if by_topic.is_empty() {
         return out;
     }
-    let lasts = all.iter().filter(|m| **m == "last").count();
-    if lasts != 1 {
-        out.push(format!(
-            "{who}: {lasts} snapshot events marked `last`, expected 1"
-        ));
+    // One snapshot per database (SQL Server's `database.names`: each has its own `first` … `last`).
+    let mut by_db: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for r in recs.iter().filter(|r| is_snapshot(r)) {
+        let src = &r.value["payload"]["source"];
+        by_db
+            .entry(src["db"].as_str().unwrap_or(""))
+            .or_default()
+            .push(src["snapshot"].as_str().unwrap_or(""));
     }
-    if all.iter().filter(|m| **m == "first").count() > 1 {
-        out.push(format!(
-            "{who}: more than one snapshot event marked `first`"
-        ));
+    for (db, all) in &by_db {
+        let lasts = all.iter().filter(|m| **m == "last").count();
+        if lasts != 1 {
+            out.push(format!(
+                "{who}: {lasts} snapshot events marked `last` in database {db}, expected 1"
+            ));
+        }
+        if all.iter().filter(|m| **m == "first").count() > 1 {
+            out.push(format!(
+                "{who}: more than one snapshot event marked `first` in database {db}"
+            ));
+        }
     }
     for (t, ms) in &by_topic {
         // Table topics only (`<prefix>.<schema>.<table>`); the schema-change topic is the bare prefix.
@@ -296,12 +332,15 @@ pub fn dedupe(docs: Vec<Json>) -> Vec<Json> {
         .filter(|d| {
             let s = &d["value"]["payload"]["source"];
             let k = format!(
-                "{}|{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                 d["topic"],
                 d["key"],
                 s["scn"],
                 s["commit_scn"],
                 s["txSeq"],
+                s["commit_lsn"],
+                s["change_lsn"],
+                s["event_serial_no"],
                 d["value"]["payload"]["op"],
                 d["value"].is_null()
             );
@@ -458,8 +497,8 @@ mod tests {
     fn run(r: &[Rec], s: &[Rec]) -> Report {
         let mut rep = Report::default();
         let mut hits: Vec<usize> = vec![];
-        let a = normalise(r, "ref", Mode::Live, &[], &mut hits);
-        let b = normalise(s, "sut", Mode::Live, &[], &mut hits);
+        let a = normalise(r, "ref", Mode::Live, &[], &mut hits, &[]);
+        let b = normalise(s, "sut", Mode::Live, &[], &mut hits, &[]);
         diff(&a, &b, &mut rep);
         rep
     }
@@ -538,7 +577,7 @@ mod tests {
             rec("sut.APP.T", 1, "c", "a", "500"),
             rec("sut.APP.T", 2, "c", "b", "501"),
         ];
-        let g = |v: &[Rec], p| normalise(v, p, Mode::Golden, &[], &mut []);
+        let g = |v: &[Rec], p| normalise(v, p, Mode::Golden, &[], &mut [], &[]);
         let mut rep = Report::default();
         diff(&g(&r, "ref"), &g(&same, "sut"), &mut rep);
         assert!(rep.passed());
@@ -575,6 +614,7 @@ mod tests {
             Mode::Live,
             &[&acc],
             &mut hits,
+            &[],
         );
         assert_eq!(hits[0], 1);
         assert!(n[0]["value"]["payload"]["source"].get("txSeq").is_none());
@@ -594,7 +634,7 @@ mod tests {
                 let recs = crate::record::read_jsonl(&f).unwrap();
                 let prefix = recs[0].topic.split('.').next().unwrap().to_string();
                 for mode in [Mode::Live, Mode::Golden] {
-                    let a = normalise(&recs, &prefix, mode, &[], &mut []);
+                    let a = normalise(&recs, &prefix, mode, &[], &mut [], &[]);
                     let mut rep = Report::default();
                     diff(&a, &a.clone(), &mut rep);
                     assert!(rep.passed(), "{f:?}: {:?}", rep.differences);
@@ -614,8 +654,8 @@ mod tests {
                         .unwrap()
                         .clone();
                     r.value["payload"]["after"][&first] = json!("planted");
-                    let a = normalise(&recs, &prefix, Mode::Live, &[], &mut []);
-                    let b = normalise(&planted, &prefix, Mode::Live, &[], &mut []);
+                    let a = normalise(&recs, &prefix, Mode::Live, &[], &mut [], &[]);
+                    let b = normalise(&planted, &prefix, Mode::Live, &[], &mut [], &[]);
                     let mut rep = Report::default();
                     diff(&a, &b, &mut rep);
                     assert!(!rep.passed(), "{f:?}: planted change not caught");

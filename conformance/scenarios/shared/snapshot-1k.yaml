@@ -1,11 +1,18 @@
 name: snapshot-1k
 description: A 1,000-row snapshot of two tables, then changes.
+databases: [oracle, sqlserver]
 tables: [S1, S2]
 setup:
-  - CREATE TABLE s1 (id NUMBER(10) PRIMARY KEY, v VARCHAR2(30))
-  - CREATE TABLE s2 (id NUMBER(10) PRIMARY KEY, v VARCHAR2(30))
-  - "BEGIN FOR i IN 1..1000 LOOP INSERT INTO s1 VALUES (i, 'row ' || i); END LOOP; END;"
-  - "BEGIN FOR i IN 1..10 LOOP INSERT INTO s2 VALUES (i, 'row ' || i); END LOOP; END;"
+  oracle:
+    - CREATE TABLE s1 (id NUMBER(10) PRIMARY KEY, v VARCHAR2(30))
+    - CREATE TABLE s2 (id NUMBER(10) PRIMARY KEY, v VARCHAR2(30))
+    - "BEGIN FOR i IN 1..1000 LOOP INSERT INTO s1 VALUES (i, 'row ' || i); END LOOP; END;"
+    - "BEGIN FOR i IN 1..10 LOOP INSERT INTO s2 VALUES (i, 'row ' || i); END LOOP; END;"
+  sqlserver:
+    - CREATE TABLE APP.S1 (ID int PRIMARY KEY, V varchar(30))
+    - CREATE TABLE APP.S2 (ID int PRIMARY KEY, V varchar(30))
+    - "DECLARE @i int = 1; WHILE @i <= 1000 BEGIN INSERT INTO APP.S1 VALUES (@i, CONCAT('row ', @i)); SET @i += 1; END"
+    - "DECLARE @i int = 1; WHILE @i <= 10 BEGIN INSERT INTO APP.S2 VALUES (@i, CONCAT('row ', @i)); SET @i += 1; END"
 steps:
   - session: a
     sql: ["UPDATE s1 SET v = 'changed' WHERE id = 500", "INSERT INTO s2 VALUES (11, 'new')", COMMIT]

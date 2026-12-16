@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **SQL Server connector** (`io.debezium.connector.sqlserver.SqlServerConnector`, EKOS RFC 0305). It reads
+  SQL Server's CDC change tables in `direct` (Debezium 3.7's default) or `function` mode, with
+  `database.names` (one offset and snapshot per database), the five `snapshot.isolation.mode` values with
+  Debezium's locking, capture-instance switching with `ALTER` schema-change events, and Debezium's type map
+  in every handling mode. Pure-Rust TDS (`tiberius`, rustls): no native client. 29 conformance scenarios,
+  6 shared with Oracle, identical to Debezium 3.7.1 live; `golden` mode runs in CI with a SQL Server
+  container. `preflight` checks CDC, the Agent, grants, capture instances against the table's columns,
+  types it does not capture and partial keys, and prints the DBA script; `import --from-debezium` takes
+  Debezium's per-database offsets. Not yet: incremental snapshots, heartbeats, Entra ID logins.
+- The AdventureWorks end-to-end demo (`demo/adventureworks/`): Kafka and Iceberg bronze from one
+  configuration, reconciled table by table (68 of 68).
+- Contract changes for a second connector (RFC 0305 §11): topics may carry the database
+  (`EnvelopeBuilder::topic_includes_database`); the binary picks the connector by `connector.class`; the
+  conformance harness has a database seam (`--database oracle|sqlserver`, per-database SQL in a scenario);
+  the Iceberg sink reads SQL Server's commit LSN as its position.
 - Iceberg sink (`ekos.sink.type=iceberg`, EKOS RFC 0303). It appends to ekos-lakehouse bronze tables
   through an Iceberg REST catalog, is idempotent by position (the table property `ekos-cdc.progress`,
   committed with the data), and loads a table's snapshot in one commit. Columns can be added, ignored

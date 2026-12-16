@@ -1,0 +1,15 @@
+ok   connect                          ekoscdc@127.0.0.1
+ok   SQL Server Agent                 running
+MISS AdventureWorks2022: CDC enabled  is_cdc_enabled = 0
+MISS AdventureWorks2022: captured tables the capture user sees no table the include/exclude lists match (no SELECT yet?)
+
+-- DBA script (run as a DBA: SYSDBA on Oracle, sysadmin or db_owner on SQL Server; ekos-cdc changes nothing itself):
+USE [AdventureWorks2022]; EXEC sys.sp_cdc_enable_db;
+USE [AdventureWorks2022]; GRANT SELECT ON SCHEMA::cdc TO [ekoscdc];
+USE [AdventureWorks2022]; GRANT SELECT ON SCHEMA::[HUMANRESOURCES] TO [ekoscdc];
+USE [AdventureWorks2022]; GRANT SELECT ON SCHEMA::[PERSON] TO [ekoscdc];
+USE [AdventureWorks2022]; GRANT SELECT ON SCHEMA::[PRODUCTION] TO [ekoscdc];
+USE [AdventureWorks2022]; GRANT SELECT ON SCHEMA::[PURCHASING] TO [ekoscdc];
+USE [AdventureWorks2022]; GRANT SELECT ON SCHEMA::[SALES] TO [ekoscdc];
+USE [AdventureWorks2022]; DECLARE @s sysname, @t sysname; DECLARE c CURSOR LOCAL FOR SELECT SCHEMA_NAME(schema_id), name FROM sys.tables WHERE is_ms_shipped = 0 AND is_tracked_by_cdc = 0 AND SCHEMA_NAME(schema_id) IN (N'HUMANRESOURCES', N'PERSON', N'PRODUCTION', N'PURCHASING', N'SALES'); OPEN c; FETCH NEXT FROM c INTO @s, @t; WHILE @@FETCH_STATUS = 0 BEGIN EXEC sys.sp_cdc_enable_table @source_schema = @s, @source_name = @t, @role_name = NULL, @supports_net_changes = 0; FETCH NEXT FROM c INTO @s, @t; END; CLOSE c; DEALLOCATE c;
+-- then run `ekos-cdc preflight` again: it checks each table once the capture user can see it

@@ -1,0 +1,29 @@
+name: two-databases
+description: database.names with two databases — topics, offsets and order per database; a kill and restart in between.
+databases: [sqlserver]
+config_for:
+  sqlserver: { database.names: "conf,conf2" }
+tables: [D1]
+setup:
+  - CREATE TABLE APP.D1 (ID int PRIMARY KEY, V varchar(10))
+  - INSERT INTO APP.D1 VALUES (1, 'conf seed')
+  - "IF OBJECT_ID('conf2.APP.D1') IS NOT NULL BEGIN EXEC conf2.sys.sp_cdc_disable_table @source_schema = N'APP', @source_name = N'D1', @capture_instance = N'all'; DROP TABLE conf2.APP.D1; END"
+  - CREATE TABLE conf2.APP.D1 (ID int PRIMARY KEY, V varchar(10))
+  - INSERT INTO conf2.APP.D1 VALUES (1, 'conf2 seed')
+  - "EXEC conf2.sys.sp_cdc_enable_table @source_schema = N'APP', @source_name = N'D1', @role_name = NULL"
+steps:
+  - session: a
+    sql: ["INSERT INTO D1 VALUES (2, 'conf')", COMMIT]
+  - admin: ["INSERT INTO conf2.APP.D1 VALUES (2, 'conf2')", "UPDATE conf2.APP.D1 SET V = 'conf2 x' WHERE ID = 1"]
+  - sleep_ms: 6000
+  - fault:
+      kill: sut
+      restart_after_ms: 2000
+      while_down:
+        - admin: "DELETE FROM conf2.APP.D1 WHERE ID = 2"
+        - session: a
+          sql: ["UPDATE D1 SET V = 'down' WHERE ID = 1", COMMIT]
+  - admin: "INSERT INTO conf2.APP.D1 VALUES (3, 'after')"
+  # The end sentinel is in `conf` only: give `conf2`'s last change time to arrive before it.
+  - sleep_ms: 10000
+expect: { events: 9 }

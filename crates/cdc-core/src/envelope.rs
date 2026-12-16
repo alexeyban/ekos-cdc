@@ -110,6 +110,9 @@ pub struct EnvelopeBuilder {
     pub connector_name: String,
     pub run_id: String,
     pub own_version: String,
+    /// Topics and Connect schema names carry the database: `<prefix>.<db>.<schema>.<table>`
+    /// (Debezium's SQL Server connector). Off: `<prefix>.<schema>.<table>` (Oracle).
+    pub topic_includes_database: bool,
 }
 
 pub fn transaction_schema() -> Schema {
@@ -124,11 +127,15 @@ pub fn transaction_schema() -> Schema {
 
 impl EnvelopeBuilder {
     pub fn topic(&self, t: &TableId) -> String {
-        format!("{}.{}.{}", self.prefix, t.schema, t.table)
+        self.base_name(t)
     }
 
     fn base_name(&self, t: &TableId) -> String {
-        format!("{}.{}.{}", self.prefix, t.schema, t.table)
+        if self.topic_includes_database {
+            format!("{}.{}.{}.{}", self.prefix, t.db, t.schema, t.table)
+        } else {
+            format!("{}.{}.{}", self.prefix, t.schema, t.table)
+        }
     }
 
     pub fn value_schema(&self, def: &TableDef) -> Schema {
@@ -378,6 +385,7 @@ mod tests {
             connector_name: "oracle".into(),
             run_id: "r".into(),
             own_version: "0".into(),
+            topic_includes_database: false,
         }
     }
 
@@ -401,6 +409,29 @@ mod tests {
         assert_eq!(
             r[0].value.as_ref().unwrap()["schema"]["name"],
             json!("ref.APP.INV.Envelope")
+        );
+    }
+
+    #[test]
+    fn sql_server_topics_and_schema_names_carry_the_database() {
+        let mut b = builder();
+        b.topic_includes_database = true;
+        let ch = Change {
+            table: def().id,
+            op: Op::Create,
+            before: None,
+            after: Some(vec![json!(1), json!("x")]),
+            source: json!({}),
+        };
+        let r = b.build(&def(), &ch, (1, 2, 3));
+        assert_eq!(r[0].topic, "ref.FREEPDB1.APP.INV");
+        assert_eq!(
+            r[0].value.as_ref().unwrap()["schema"]["name"],
+            json!("ref.FREEPDB1.APP.INV.Envelope")
+        );
+        assert_eq!(
+            r[0].key.as_ref().unwrap()["schema"]["name"],
+            json!("ref.FREEPDB1.APP.INV.Key")
         );
     }
 

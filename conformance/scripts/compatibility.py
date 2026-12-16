@@ -9,6 +9,15 @@ import sys
 from pathlib import Path
 
 
+def database_of(r: dict) -> str:
+    """The report's database; reports written before the field existed are Oracle's, unless their
+    topics carry SQL Server's database part (`<prefix>.conf.APP.T`)."""
+    if "database" in r:
+        return r["database"]
+    topics = r["report"].get("per_topic", {})
+    return "sqlserver" if any(t.startswith("<prefix>.conf.") for t in topics) else "oracle"
+
+
 def latest_reports(runs: Path) -> dict:
     out = {}
     for d in sorted(runs.iterdir(), key=lambda p: p.stat().st_mtime):
@@ -18,8 +27,82 @@ def latest_reports(runs: Path) -> dict:
         r = json.loads(rep.read_text(encoding="utf-8"))
         if r.get("mode") != "Live":
             continue
-        out[r["scenario"]] = (d.name, r)
+        out[(database_of(r), r["scenario"])] = (d.name, r)
     return out
+
+
+TITLES = {
+    "oracle": "Oracle (LogMiner)",
+    "sqlserver": "SQL Server (CDC change tables)",
+}
+
+
+def conformance_table(reports: dict, db: str) -> tuple[list[str], int, int]:
+    lines = [
+        f"### {TITLES[db]}",
+        "",
+        "| Scenario | Result | Records (Debezium / ekos-cdc) | Data events per table topic (Debezium / ekos-cdc) |",
+        "| --- | --- | --- | --- |",
+    ]
+    passed = total = 0
+    for (d, name) in sorted(k for k in reports if k[0] == db):
+        run, r = reports[(d, name)]
+        rep = r["report"]
+        topics = ", ".join(
+            f"`{t.split('.', 1)[1]}` {a}/{b}" for t, (a, b) in sorted(rep["per_topic"].items()) if "." in t
+        )
+        ok = r["passed"]
+        passed += ok
+        total += 1
+        lines.append(f"| `{name}` | {'pass' if ok else '**FAIL**'} | {rep['ref_records']} / {rep['sut_records']} | {topics} |")
+    lines += ["", f"{passed} of {total} scenarios pass.", ""]
+    return lines, passed, total
+
+
+def perf_section(perf: Path, title: str, generator: str, notes: list) -> list:
+    if not perf.is_file():
+        return []
+    p = json.loads(perf.read_text(encoding="utf-8"))
+    lines = [
+        f"## Performance: {title}",
+        "",
+        f"Host: {p.get('host')} ({p.get('cpus')} threads), the database, Kafka and the tool on the same machine.",
+        f"Load: {p['load']['transactions']:,} transactions of {p['load']['rows_per_transaction']} insert(s) each,",
+        f"{generator}. Each tool ran alone.",
+        "",
+        "| Measure | Debezium 3.7.1 (Kafka Connect) | ekos-cdc |",
+        "| --- | --- | --- |",
+    ]
+    by = {r["tool"]: r for r in p["results"]}
+    d, e = by.get("debezium", {}), by.get("ekos-cdc", {})
+    rows = [
+        ("Start to first streamed event (s)", "startup_s"),
+        ("All events in Kafka, from load start (s)", "all_events_in_kafka_s"),
+        ("Events per second over that span", "events_per_s"),
+        ("Records in the topic", "records_in_topic"),
+        ("Behind the source when the load ended (s)", "lag_after_load_end_s"),
+        ("Memory after start (MiB)", "idle_memory_mib"),
+        ("Peak memory during the load (MiB)", "peak_memory_mib"),
+    ]
+    for label, k in rows:
+        lines.append(f"| {label} | {d.get(k, '—')} | {e.get(k, '—')} |")
+    gd, ge = d.get("load_generation_s"), e.get("load_generation_s")
+    if gd and ge and abs(gd - ge) > 0.1 * max(gd, ge):
+        notes = notes + [
+            f"Generating the load took {ge} s in ekos-cdc's run and {gd} s in Debezium's, so compare the time",
+            "until all events are in Kafka, not the lag after the load.",
+        ]
+    lines += [
+        "",
+        "Memory: Debezium's is the Kafka Connect container (`cgroup memory.current`, the JVM included),",
+        "ekos-cdc's the process's resident set. Times run from the start of the load, which itself takes",
+        f"about {e.get('load_generation_s', '—')} s, so the row \"behind the source\" is the tool's own share. Records",
+        f"in the topic afterwards: Debezium {d.get('records_in_topic', '—')}, ekos-cdc {e.get('records_in_topic', '—')}",
+        "(anything above the load would be at-least-once duplicates). One run each on a shared",
+        "laptop-class host: expect run-to-run variation of tens of percent; " + " ".join(notes),
+        "",
+    ]
+    return lines
 
 
 def main() -> int:
@@ -37,28 +120,24 @@ def main() -> int:
         "| --- | --- |",
         "| Debezium | 3.7.1.Final (`source.version` reports it) |",
         "| Oracle | Oracle Database Free 23.26 (`gvenzl/oracle-free@sha256:48a3d9db…`), CDB with one PDB |",
+        "| SQL Server | SQL Server 2022 Developer (`mcr.microsoft.com/mssql/server@sha256:11927f5e…`), SQL Server Agent on |",
         "| Kafka | Apache Kafka 4.4.0 (KRaft) |",
         "",
         "## Conformance",
         "",
-        "| Scenario | Result | Records (Debezium / ekos-cdc) | Data events per table topic (Debezium / ekos-cdc) |",
-        "| --- | --- | --- | --- |",
+        "Records include the schema-change topic and the harness's sentinel table (which is not compared);",
+        "the data columns are what a consumer sees.",
+        "",
     ]
-    passed = 0
-    for name in sorted(reports):
-        run, r = reports[name]
-        rep = r["report"]
-        topics = ", ".join(
-            f"`{t.split('.', 1)[1]}` {a}/{b}" for t, (a, b) in sorted(rep["per_topic"].items()) if "." in t
-        )
-        ok = r["passed"]
-        passed += ok
-        lines.append(f"| `{name}` | {'pass' if ok else '**FAIL**'} | {rep['ref_records']} / {rep['sut_records']} | {topics} |")
+    passed = total = 0
+    for db in ("oracle", "sqlserver"):
+        if not any(k[0] == db for k in reports):
+            continue
+        t, p, n = conformance_table(reports, db)
+        lines += t
+        passed += p
+        total += n
     lines += [
-        "",
-        f"{passed} of {len(reports)} scenarios pass. Records include the schema-change topic and the harness's",
-        "sentinel table (which is not compared); the data columns are what a consumer sees.",
-        "",
         "## Accepted differences",
         "",
         "None (`conformance/accepted-differences.yaml` is empty). The comparison normalises only what",
@@ -82,46 +161,35 @@ def main() -> int:
         "- A primary-key update is a delete with `__debezium.newkey`, its tombstone, and a create with",
         "  `__debezium.oldkey`; the header values are the key payloads as compact JSON.",
         "",
+        "SQL Server (EKOS RFC 0305, from Debezium's output and source):",
+        "",
+        "- Topics and Connect schema names carry the database: `<prefix>.<database>.<schema>.<table>`.",
+        "- An update's rows 3 and 4 are one `u` event with `event_serial_no` 2; inserts and deletes are 1; the",
+        "  number adds up while events share a commit and change LSN. A primary-key update arrives from SQL",
+        "  Server as delete + insert and is emitted so (`d` serial 1, tombstone, `c` serial 2), without the",
+        "  `__debezium.oldkey`/`newkey` headers of Oracle's split update.",
+        "- An unchanged LOB column (`varchar(max)`, `nvarchar(max)`, `varbinary(max)`, `text`, `ntext`, `image`,",
+        "  `xml`) is NULL in an update's before image; Debezium writes `unavailable.value.placeholder` when the",
+        "  column's `__$update_mask` bit is clear, and null when it is set.",
+        "- `source.ts_ms` while streaming is `cdc.lsn_time_mapping.tran_end_time` of the commit, at millisecond",
+        "  precision (`ts_us`, `ts_ns` are multiples); `datetime` values round 1/300 s ticks to milliseconds.",
+        "- `datetimeoffset` is the local time with its offset, without trailing fraction zeros, `Z` for UTC; a",
+        "  `datetime2(7)` past 2262 (outside int64 nanoseconds) is null.",
+        "- Schema-change events have `ddl` null in the snapshot and `N/A` while streaming; columns are described",
+        "  with mssql-jdbc's metadata (alias types such as `sysname` keep their name; computed columns are",
+        "  `generated`; positions are renumbered when a capture instance captures a subset).",
+        "- A string column default `('a(b)')` is `b`: Debezium's parser cuts at the last `(`. Matched.",
+        "",
     ]
-    perf = runs / "perf" / "perf.json"
-    if perf.is_file():
-        p = json.loads(perf.read_text(encoding="utf-8"))
-        lines += [
-            "## Performance",
-            "",
-            f"Host: {p.get('host')} ({p.get('cpus')} threads), the database, Kafka and the tool on the same machine.",
-            f"Load: {p['load']['transactions']:,} transactions of {p['load']['rows_per_transaction']} insert(s) each,",
-            "generated by PL/SQL in one session while the tool streams (`cdc-conf perf`). Each tool ran alone.",
-            "",
-            "| Measure | Debezium 3.7.1 (Kafka Connect) | ekos-cdc |",
-            "| --- | --- | --- |",
-        ]
-        by = {r["tool"]: r for r in p["results"]}
-        d, e = by.get("debezium", {}), by.get("ekos-cdc", {})
-        rows = [
-            ("Start to first streamed event (s)", "startup_s"),
-            ("All events in Kafka, from load start (s)", "all_events_in_kafka_s"),
-            ("Events per second over that span", "events_per_s"),
-            ("Records in the topic", "records_in_topic"),
-            ("Behind the source when the load ended (s)", "lag_after_load_end_s"),
-            ("Memory after start (MiB)", "idle_memory_mib"),
-            ("Peak memory during the load (MiB)", "peak_memory_mib"),
-        ]
-        for label, k in rows:
-            lines.append(f"| {label} | {d.get(k, '—')} | {e.get(k, '—')} |")
-        lines += [
-            "",
-            "Memory: Debezium's is the Kafka Connect container (`cgroup memory.current`, the JVM included),",
-            "ekos-cdc's the process's resident set. Times run from the start of the load, which itself takes",
-            f"about {e.get('load_generation_s', '—')} s, so the row \"behind the source\" is the tool's own share. Records",
-            f"in the topic afterwards: Debezium {d.get('records_in_topic', '—')}, ekos-cdc {e.get('records_in_topic', '—')}",
-            "(anything above the load would be at-least-once duplicates). One run each on a shared",
-            "laptop-class host: expect run-to-run variation of tens of percent; an earlier run the same day",
-            "measured Debezium at 16.7 s.",
-            "",
-        ]
+    lines += perf_section(runs / "perf" / "perf.json", "Oracle",
+                          "generated by PL/SQL in one session while the tool streams (`cdc-conf perf`)",
+                          ["an earlier run the same day measured Debezium at 16.7 s."])
+    lines += perf_section(runs / "perf-sqlserver" / "perf.json", "SQL Server",
+                          "generated by 10 sessions at once, each a T-SQL loop over its range of transactions (SQL Server refuses delayed durability with CDC on, and one session would measure one fsync per commit), while the tool streams (`cdc-conf perf --database sqlserver`)",
+                          ["SQL Server's capture job scans the log in batches (500 transactions, 10 scans, then a 5 s pause by default),",
+                           "so both tools wait for it: the times measure the capture job as much as the connector."])
     (root / "COMPATIBILITY.md").write_text("\n".join(lines), encoding="utf-8")
-    print(f"COMPATIBILITY.md: {passed}/{len(reports)} pass")
+    print(f"COMPATIBILITY.md: {passed}/{total} pass")
     return 0
 
 

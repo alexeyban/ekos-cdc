@@ -18,6 +18,7 @@ cdc-sinks.workspace = true
 cdc-sink-iceberg = { path = "../cdc-sink-iceberg" }
 cdc-state.workspace = true
 cdc-connector-oracle.workspace = true
+cdc-connector-sqlserver.workspace = true
 clap.workspace = true
 oracle.workspace = true
 serde_json.workspace = true

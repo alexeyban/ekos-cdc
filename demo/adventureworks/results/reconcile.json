@@ -1,0 +1,687 @@
+{
+  "tables": 68,
+  "failed": 0,
+  "planted_control_caught": true,
+  "results": [
+    {
+      "table": "HumanResources.Department",
+      "rows_source": 16,
+      "rows_bronze": 16,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "HumanResources.Employee",
+      "rows_source": 290,
+      "rows_bronze": 290,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "HumanResources.EmployeeDepartmentHistory",
+      "rows_source": 296,
+      "rows_bronze": 296,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "HumanResources.EmployeePayHistory",
+      "rows_source": 316,
+      "rows_bronze": 316,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "HumanResources.JobCandidate",
+      "rows_source": 13,
+      "rows_bronze": 13,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "HumanResources.Shift",
+      "rows_source": 3,
+      "rows_bronze": 3,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Person.Address",
+      "rows_source": 19614,
+      "rows_bronze": 19614,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Person.AddressType",
+      "rows_source": 6,
+      "rows_bronze": 6,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Person.BusinessEntity",
+      "rows_source": 20777,
+      "rows_bronze": 20777,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Person.BusinessEntityAddress",
+      "rows_source": 19614,
+      "rows_bronze": 19614,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Person.BusinessEntityContact",
+      "rows_source": 909,
+      "rows_bronze": 909,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Person.ContactType",
+      "rows_source": 20,
+      "rows_bronze": 20,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Person.CountryRegion",
+      "rows_source": 238,
+      "rows_bronze": 238,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Person.EmailAddress",
+      "rows_source": 19972,
+      "rows_bronze": 19972,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Person.Password",
+      "rows_source": 19972,
+      "rows_bronze": 19972,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Person.Person",
+      "rows_source": 19972,
+      "rows_bronze": 19972,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Person.PersonPhone",
+      "rows_source": 19972,
+      "rows_bronze": 19972,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Person.PhoneNumberType",
+      "rows_source": 3,
+      "rows_bronze": 3,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Person.StateProvince",
+      "rows_source": 181,
+      "rows_bronze": 181,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.BillOfMaterials",
+      "rows_source": 2679,
+      "rows_bronze": 2679,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.Culture",
+      "rows_source": 8,
+      "rows_bronze": 8,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.Document",
+      "rows_source": 13,
+      "rows_bronze": 13,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.Illustration",
+      "rows_source": 5,
+      "rows_bronze": 5,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.Location",
+      "rows_source": 14,
+      "rows_bronze": 14,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.Product",
+      "rows_source": 504,
+      "rows_bronze": 504,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ProductCategory",
+      "rows_source": 4,
+      "rows_bronze": 4,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ProductCostHistory",
+      "rows_source": 395,
+      "rows_bronze": 395,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ProductDescription",
+      "rows_source": 762,
+      "rows_bronze": 762,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ProductDocument",
+      "rows_source": 32,
+      "rows_bronze": 32,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ProductInventory",
+      "rows_source": 1069,
+      "rows_bronze": 1069,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ProductListPriceHistory",
+      "rows_source": 395,
+      "rows_bronze": 395,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ProductModel",
+      "rows_source": 128,
+      "rows_bronze": 128,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ProductModelIllustration",
+      "rows_source": 7,
+      "rows_bronze": 7,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ProductModelProductDescriptionCulture",
+      "rows_source": 762,
+      "rows_bronze": 762,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ProductPhoto",
+      "rows_source": 101,
+      "rows_bronze": 101,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ProductProductPhoto",
+      "rows_source": 504,
+      "rows_bronze": 504,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ProductReview",
+      "rows_source": 4,
+      "rows_bronze": 4,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ProductSubcategory",
+      "rows_source": 37,
+      "rows_bronze": 37,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.ScrapReason",
+      "rows_source": 16,
+      "rows_bronze": 16,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.TransactionHistory",
+      "rows_source": 113449,
+      "rows_bronze": 113449,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.TransactionHistoryArchive",
+      "rows_source": 89253,
+      "rows_bronze": 89253,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.UnitMeasure",
+      "rows_source": 38,
+      "rows_bronze": 38,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.WorkOrder",
+      "rows_source": 72591,
+      "rows_bronze": 72591,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Production.WorkOrderRouting",
+      "rows_source": 67131,
+      "rows_bronze": 67131,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Purchasing.ProductVendor",
+      "rows_source": 460,
+      "rows_bronze": 460,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Purchasing.PurchaseOrderDetail",
+      "rows_source": 8845,
+      "rows_bronze": 8845,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Purchasing.PurchaseOrderHeader",
+      "rows_source": 4012,
+      "rows_bronze": 4012,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Purchasing.ShipMethod",
+      "rows_source": 5,
+      "rows_bronze": 5,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Purchasing.Vendor",
+      "rows_source": 104,
+      "rows_bronze": 104,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.CountryRegionCurrency",
+      "rows_source": 109,
+      "rows_bronze": 109,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.CreditCard",
+      "rows_source": 19118,
+      "rows_bronze": 19118,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.Currency",
+      "rows_source": 105,
+      "rows_bronze": 105,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.CurrencyRate",
+      "rows_source": 13532,
+      "rows_bronze": 13532,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.Customer",
+      "rows_source": 19820,
+      "rows_bronze": 19820,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.PersonCreditCard",
+      "rows_source": 19118,
+      "rows_bronze": 19118,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.SalesOrderDetail",
+      "rows_source": 121317,
+      "rows_bronze": 121317,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.SalesOrderHeader",
+      "rows_source": 31465,
+      "rows_bronze": 31465,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.SalesOrderHeaderSalesReason",
+      "rows_source": 27647,
+      "rows_bronze": 27647,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.SalesPerson",
+      "rows_source": 17,
+      "rows_bronze": 17,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.SalesPersonQuotaHistory",
+      "rows_source": 163,
+      "rows_bronze": 163,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.SalesReason",
+      "rows_source": 10,
+      "rows_bronze": 10,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.SalesTaxRate",
+      "rows_source": 29,
+      "rows_bronze": 29,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.SalesTerritory",
+      "rows_source": 10,
+      "rows_bronze": 10,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.SalesTerritoryHistory",
+      "rows_source": 17,
+      "rows_bronze": 17,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.ShoppingCartItem",
+      "rows_source": 3,
+      "rows_bronze": 3,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.SpecialOffer",
+      "rows_source": 16,
+      "rows_bronze": 16,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.SpecialOfferProduct",
+      "rows_source": 538,
+      "rows_bronze": 538,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    },
+    {
+      "table": "Sales.Store",
+      "rows_source": 701,
+      "rows_bronze": 701,
+      "v1": true,
+      "v2_columns_differing": [],
+      "v3_rows_differing": [],
+      "bronze_keys_not_in_source": 0,
+      "ok": true
+    }
+  ]
+}

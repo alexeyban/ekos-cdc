@@ -2,14 +2,23 @@ name: keys
 description: Composite primary key, a table without a key, and message.key.columns on a keyless table.
 config:
   message.key.columns: "APP.KEYED_BY_CONFIG:CODE"
+databases: [oracle, sqlserver]
 tables: [COMPOSITE, NOKEY, KEYED_BY_CONFIG]
 setup:
-  - CREATE TABLE composite (a NUMBER(5), b VARCHAR2(10), v VARCHAR2(10), PRIMARY KEY (a, b))
-  - CREATE TABLE nokey (a NUMBER(5), b VARCHAR2(10))
-  - CREATE TABLE keyed_by_config (code VARCHAR2(10), v NUMBER(5))
-  - INSERT INTO composite VALUES (1, 'x', 'seed')
-  - INSERT INTO nokey VALUES (1, 'seed')
-  - INSERT INTO keyed_by_config VALUES ('K1', 1)
+  oracle:
+    - CREATE TABLE composite (a NUMBER(5), b VARCHAR2(10), v VARCHAR2(10), PRIMARY KEY (a, b))
+    - CREATE TABLE nokey (a NUMBER(5), b VARCHAR2(10))
+    - CREATE TABLE keyed_by_config (code VARCHAR2(10), v NUMBER(5))
+    - INSERT INTO composite VALUES (1, 'x', 'seed')
+    - INSERT INTO nokey VALUES (1, 'seed')
+    - INSERT INTO keyed_by_config VALUES ('K1', 1)
+  sqlserver:
+    - CREATE TABLE APP.COMPOSITE (A smallint NOT NULL, B varchar(10) NOT NULL, V varchar(10), PRIMARY KEY (A, B))
+    - CREATE TABLE APP.NOKEY (A smallint, B varchar(10))
+    - CREATE TABLE APP.KEYED_BY_CONFIG (CODE varchar(10), V smallint)
+    - INSERT INTO APP.COMPOSITE VALUES (1, 'x', 'seed')
+    - INSERT INTO APP.NOKEY VALUES (1, 'seed')
+    - INSERT INTO APP.KEYED_BY_CONFIG VALUES ('K1', 1)
 steps:
   - session: a
     sql:

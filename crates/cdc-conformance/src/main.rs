@@ -1,6 +1,7 @@
 //! `cdc-conf`: the RFC 0301 conformance harness.
 
 mod compare;
+mod db;
 mod perf;
 mod record;
 mod run;
@@ -29,6 +30,12 @@ enum ModeArg {
     Golden,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum DbArg {
+    Oracle,
+    Sqlserver,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Run scenarios (files, or directories of `*.yaml`). Exit code 1 if any fails.
@@ -43,6 +50,9 @@ enum Cmd {
         /// Run directories go here.
         #[arg(long, default_value = "conformance/runs")]
         out: PathBuf,
+        /// The database under test (`compose/<database>.yaml`).
+        #[arg(long, value_enum, default_value = "oracle")]
+        database: DbArg,
     },
     /// Performance run: each tool alone on the same generated load (RFC 0301 §Performance).
     Perf {
@@ -56,6 +66,8 @@ enum Cmd {
         sut_bin: Option<PathBuf>,
         #[arg(long, default_value = "conformance/runs/perf")]
         out: PathBuf,
+        #[arg(long, value_enum, default_value = "oracle")]
+        database: DbArg,
     },
     /// Compare two recordings offline.
     Compare {
@@ -106,10 +118,15 @@ fn main() -> Result<()> {
             mode,
             sut_bin,
             out,
+            database,
         } => {
+            let kind = match database {
+                DbArg::Oracle => db::Kind::Oracle,
+                DbArg::Sqlserver => db::Kind::SqlServer,
+            };
             let env = run::Env {
                 sut_bin,
-                ..Default::default()
+                ..run::Env::new(kind)
             };
             let acc = accepted(&cli.root)?;
             let mode = match mode {
@@ -127,8 +144,8 @@ fn main() -> Result<()> {
                         continue;
                     }
                 };
-                if !s.databases.iter().any(|d| d == "oracle") {
-                    println!("SKIP {} (not an Oracle scenario)", s.name);
+                if !s.databases.iter().any(|d| d == kind.name()) {
+                    println!("SKIP {} (not a {} scenario)", s.name, kind.name());
                     continue;
                 }
                 if mode == run::RunMode::Golden && s.live_only {
@@ -178,10 +195,15 @@ fn main() -> Result<()> {
             tools,
             sut_bin,
             out,
+            database,
         } => {
+            let kind = match database {
+                DbArg::Oracle => db::Kind::Oracle,
+                DbArg::Sqlserver => db::Kind::SqlServer,
+            };
             let env = run::Env {
                 sut_bin,
-                ..Default::default()
+                ..run::Env::new(kind)
             };
             let r = perf::run(
                 &env,
@@ -212,8 +234,16 @@ fn main() -> Result<()> {
                 mode,
                 &[],
                 &mut [],
+                &[],
             );
-            let b = compare::normalise(&record::read_jsonl(&sut)?, &sut_prefix, mode, &[], &mut []);
+            let b = compare::normalise(
+                &record::read_jsonl(&sut)?,
+                &sut_prefix,
+                mode,
+                &[],
+                &mut [],
+                &[],
+            );
             let mut rep = compare::Report::default();
             compare::diff(&a, &b, &mut rep);
             println!("{}", serde_json::to_string_pretty(&rep)?);

@@ -1,0 +1,31 @@
+name: types-text
+description: char, varchar, nchar, nvarchar, text, ntext, xml, uniqueidentifier and sysname, with Unicode and padding.
+databases: [sqlserver]
+tables: [TXT]
+setup:
+  - >-
+    CREATE TABLE APP.TXT (ID int PRIMARY KEY, C char(5), VC varchar(20), NC nchar(4), NVC nvarchar(30),
+    VMAX varchar(max), NVMAX nvarchar(max), T text, NT ntext, X xml, G uniqueidentifier, SN sysname NULL)
+  - >-
+    INSERT INTO APP.TXT VALUES (1, 'ab', 'héllo', N'ж', N'日本語 ✓', 'big text', N'big ntext ж', 'old text', N'old ntext',
+    '<a b="1">x &amp; y</a>', '6F9619FF-8B86-D011-B42D-00C04FC964FF', N'name')
+  - INSERT INTO APP.TXT (ID) VALUES (2)
+  - INSERT INTO APP.TXT VALUES (3, '', '', N'', N'', '', N'', '', N'', '', '00000000-0000-0000-0000-000000000001', N'')
+steps:
+  - session: a
+    sql:
+      - >-
+        INSERT INTO TXT VALUES (11, 'ab', 'héllo', N'ж', N'日本語 ✓', 'big text', N'big ntext ж', 'old text', N'old ntext',
+        '<a b="1">x &amp; y</a>', '6F9619FF-8B86-D011-B42D-00C04FC964FF', N'name')
+      - INSERT INTO TXT (ID) VALUES (12)
+      - INSERT INTO TXT (ID, C, VC, NC, NVC) VALUES (13, 'tab	x', 'quote ''x''', N'"', N'back\slash')
+      - COMMIT
+  - session: a
+    sql: ["UPDATE TXT SET VC = 'changed' WHERE ID = 11", COMMIT]
+  - session: a
+    sql: ["UPDATE TXT SET VMAX = 'lob changed', NVMAX = NULL WHERE ID = 11", COMMIT]
+  - session: a
+    sql: ["UPDATE TXT SET VMAX = 'was null' WHERE ID = 12", COMMIT]
+  - session: a
+    sql: ["DELETE FROM TXT WHERE ID = 11", COMMIT]
+expect: { events: 11 }

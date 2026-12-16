@@ -1,0 +1,14 @@
+name: two-tables
+description: Two tables changed in one transaction, interleaved, and a second transaction in the other order.
+databases: [sqlserver]
+config: { snapshot.mode: no_data }
+tables: [TA, TB]
+setup:
+  - CREATE TABLE APP.TA (ID int PRIMARY KEY, V varchar(10))
+  - CREATE TABLE APP.TB (ID int PRIMARY KEY, V varchar(10))
+steps:
+  - session: a
+    sql: ["INSERT INTO TA VALUES (1, 'a1')", "INSERT INTO TB VALUES (1, 'b1')", "INSERT INTO TA VALUES (2, 'a2')", "UPDATE TB SET V = 'b1x' WHERE ID = 1", "DELETE FROM TA WHERE ID = 1", COMMIT]
+  - session: a
+    sql: ["INSERT INTO TB VALUES (2, 'b2')", "INSERT INTO TA VALUES (3, 'a3')", COMMIT]
+expect: { events: 8 }

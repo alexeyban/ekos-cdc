@@ -49,6 +49,12 @@ impl Filters {
         })
     }
 
+    /// The schema-level lists alone (`schema.include.list` / `schema.exclude.list`).
+    pub fn schema(&self, schema: &str) -> bool {
+        (self.schema_include.is_empty() || any(&self.schema_include, schema))
+            && !any(&self.schema_exclude, schema)
+    }
+
     pub fn table(&self, schema: &str, table: &str) -> bool {
         let st = format!("{schema}.{table}");
         if !self.schema_include.is_empty() && !any(&self.schema_include, schema) {

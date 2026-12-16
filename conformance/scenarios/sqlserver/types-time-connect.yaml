@@ -1,0 +1,11 @@
+name: types-time-connect
+description: time.precision.mode=connect.
+databases: [sqlserver]
+config: { time.precision.mode: connect, snapshot.mode: no_data }
+tables: [TMC]
+setup:
+  - CREATE TABLE APP.TMC (ID int PRIMARY KEY, D date, T7 time(7), DT datetime, DT27 datetime2(7), DTO datetimeoffset(7))
+steps:
+  - session: a
+    sql: ["INSERT INTO TMC VALUES (1, '2024-02-29', '12:34:56.1234567', '2024-01-02 03:04:05.997', '2024-01-02 03:04:05.1234567', '2024-01-02 03:04:05.1234567 +05:30')", COMMIT]
+expect: { events: 1 }

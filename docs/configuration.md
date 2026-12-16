@@ -16,11 +16,13 @@ the whole table):
 | Not applicable | Accepted with a warning; no effect |
 | Unsupported / unknown | Start-up fails and lists them; `--allow-unsupported` downgrades to warnings |
 
-## Debezium keys
+## Debezium keys (Oracle)
+
+The SQL Server connector's keys are in [their own section](#sql-server).
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `connector.class` | — | Must be the Oracle connector (`io.debezium.connector.oracle.OracleConnector`) |
+| `connector.class` | — | `io.debezium.connector.oracle.OracleConnector` (this table) or `io.debezium.connector.sqlserver.SqlServerConnector` ([SQL Server](#sql-server)) |
 | `topic.prefix` | — | Required |
 | `database.hostname`, `database.port`, `database.dbname` | —, 1521, — | Or `database.url` (`//host:port/service`, a TNS alias, or a `jdbc:oracle:thin:@…` URL) |
 | `database.user`, `database.password` | — | Required |
@@ -110,3 +112,47 @@ tables already committed are not loaded again. A write error stops the process; 
 An unconstrained Oracle `NUMBER` holds up to 40 digits. Written to `decimal(p, s)`, it is rounded half
 up to the column's scale, as a batch load's cast does. A LOB column a change did not carry
 (`lob.enabled` is not supported) is written as `NULL`.
+
+## SQL Server
+
+`connector.class=io.debezium.connector.sqlserver.SqlServerConnector` (EKOS RFC 0305). The connector reads
+SQL Server's own change tables, as Debezium's does: a DBA enables CDC on the database
+(`sys.sp_cdc_enable_db`) and on each table (`sys.sp_cdc_enable_table`), and SQL Server Agent's capture job
+fills the change tables. `ekos-cdc preflight` checks all of it and prints the statements. The driver is
+pure Rust (`tiberius`): no native client library is needed.
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `database.hostname`, `database.port` | —, 1433 | |
+| `database.instance` | — | A named instance, resolved through the SQL Server Browser (UDP 1434); then `database.port` is not needed |
+| `database.user`, `database.password` | — | A SQL login (Entra ID and Kerberos: not yet) |
+| `database.names` | — | The databases to capture, comma-separated. Each has its own snapshot and offset; topics are `<topic.prefix>.<database>.<schema>.<table>` |
+| `database.encrypt` | `true` | TLS for the whole session. With `false` only the login is encrypted and the server certificate is not validated, as mssql-jdbc does |
+| `database.trustServerCertificate` | `false` | With `encrypt=true`, accept the server's certificate without validating it |
+| `database.applicationIntent` | `ReadWrite` | `ReadOnly` for an Always On readable secondary (untested) |
+| `driver.encrypt`, `driver.trustServerCertificate` | — | The same two settings under Debezium's driver pass-through names; other `driver.*` keys are refused |
+| `table.include.list`, `table.exclude.list`, `schema.include.list`, `schema.exclude.list` | — | `schema.table` regular expressions, anchored, case-insensitive |
+| `column.include.list`, `column.exclude.list` | — | `schema.table.column` |
+| `message.key.columns` | — | `schema.table:col1,col2;…` (or with the database in front) |
+| `snapshot.mode` | `initial` | `initial`, `initial_only`, `no_data` (alias `schema_only`), `when_needed`, `never` |
+| `snapshot.isolation.mode` | `repeatable_read` | `read_uncommitted`, `read_committed`, `repeatable_read`, `snapshot`, `exclusive`, with Debezium's locking: `repeatable_read` and `exclusive` lock each table (`TABLOCKX`) while the snapshot LSN and the schema are read; `exclusive` keeps the locks to the end; `snapshot` needs `ALLOW_SNAPSHOT_ISOLATION ON` |
+| `snapshot.lock.timeout.ms` | 10000 | `SET LOCK_TIMEOUT` for those locks |
+| `data.query.mode` | `direct` | `direct` reads the change tables (joined with `cdc.lsn_time_mapping`); `function` calls `cdc.fn_cdc_get_all_changes_<instance>`. Debezium 3.7's default is `direct` |
+| `max.iteration.transactions` | 500 | Transactions read per pass and database; `0` reads up to the maximum LSN |
+| `poll.interval.ms` | 500 | Wait when no database has new changes |
+| `decimal.handling.mode`, `time.precision.mode`, `binary.handling.mode` | `precise`, `adaptive`, `bytes` | As for Oracle; `money` / `smallmoney` are decimals (19,4) / (10,4) |
+| `tombstones.on.delete`, `skipped.operations`, `include.schema.changes`, `unavailable.value.placeholder` | as Debezium | The placeholder marks an unchanged LOB column in an update's before image |
+| `schema.history.internal.store.only.captured.tables.ddl` | `false` | `false`: the snapshot describes every table of the database |
+
+Not yet in the SQL Server connector: incremental snapshots and the signal table (`signal.*`,
+`incremental.snapshot.*` are refused by name), heartbeats, the transaction metadata topic. Accepted without
+effect: `streaming.fetch.size`, `query.fetch.size`, `snapshot.fetch.size`, `snapshot.max.threads`,
+`incremental.snapshot.option.recompile`, `provide.transaction.metadata`, `event.processing.failure.handling.mode`.
+
+Column types `geography`, `geometry`, `hierarchyid` and `sql_variant` are not captured: `preflight` names
+the columns and the `column.exclude.list` entry that leaves them out. A column added to a table after its
+capture instance was created is absent from events until a second capture instance exists (Debezium too);
+`preflight` lists such columns with the statement that creates the second instance, and the connector
+switches to it at its start LSN with an `ALTER` schema-change event.
+
+What is measured against Debezium, and the behaviours matched, are in [COMPATIBILITY.md](../COMPATIBILITY.md).

@@ -1,26 +1,44 @@
 name: transactions
 description: A 50-statement transaction, a rollback, a savepoint rollback, interleaved sessions.
 config: { snapshot.mode: no_data }
+databases: [oracle, sqlserver]
 tables: [TX]
 setup:
-  - CREATE TABLE tx (id NUMBER(10) PRIMARY KEY, n NUMBER(10), note VARCHAR2(40))
+  oracle:
+    - CREATE TABLE tx (id NUMBER(10) PRIMARY KEY, n NUMBER(10), note VARCHAR2(40))
+  sqlserver:
+    - CREATE TABLE APP.TX (ID int PRIMARY KEY, N int, NOTE varchar(40))
 steps:
   - session: a
     sql:
-      - "BEGIN FOR i IN 1..25 LOOP INSERT INTO tx VALUES (i, i, 'fifty'); END LOOP; END;"
-      - "BEGIN FOR i IN 1..25 LOOP UPDATE tx SET n = n + 100 WHERE id = i; END LOOP; END;"
-      - COMMIT
+      oracle:
+        - "BEGIN FOR i IN 1..25 LOOP INSERT INTO tx VALUES (i, i, 'fifty'); END LOOP; END;"
+        - "BEGIN FOR i IN 1..25 LOOP UPDATE tx SET n = n + 100 WHERE id = i; END LOOP; END;"
+        - COMMIT
+      sqlserver:
+        - "DECLARE @i int = 1; WHILE @i <= 25 BEGIN INSERT INTO tx VALUES (@i, @i, 'fifty'); SET @i += 1; END"
+        - "DECLARE @i int = 1; WHILE @i <= 25 BEGIN UPDATE tx SET n = n + 100 WHERE id = @i; SET @i += 1; END"
+        - COMMIT
   - session: a
     sql: ["INSERT INTO tx VALUES (100, 0, 'rolled back')", "INSERT INTO tx VALUES (101, 0, 'rolled back')", ROLLBACK]
   - session: a
     sql:
-      - INSERT INTO tx VALUES (200, 0, 'kept')
-      - SAVEPOINT s1
-      - INSERT INTO tx VALUES (201, 0, 'undone')
-      - UPDATE tx SET note = 'undone too' WHERE id = 200
-      - ROLLBACK TO SAVEPOINT s1
-      - INSERT INTO tx VALUES (202, 0, 'after savepoint')
-      - COMMIT
+      oracle:
+        - INSERT INTO tx VALUES (200, 0, 'kept')
+        - SAVEPOINT s1
+        - INSERT INTO tx VALUES (201, 0, 'undone')
+        - UPDATE tx SET note = 'undone too' WHERE id = 200
+        - ROLLBACK TO SAVEPOINT s1
+        - INSERT INTO tx VALUES (202, 0, 'after savepoint')
+        - COMMIT
+      sqlserver:
+        - INSERT INTO tx VALUES (200, 0, 'kept')
+        - SAVE TRANSACTION s1
+        - INSERT INTO tx VALUES (201, 0, 'undone')
+        - UPDATE tx SET note = 'undone too' WHERE id = 200
+        - ROLLBACK TRANSACTION s1
+        - INSERT INTO tx VALUES (202, 0, 'after savepoint')
+        - COMMIT
   - session: a
     sql: INSERT INTO tx VALUES (300, 0, 'a first')
   - session: b

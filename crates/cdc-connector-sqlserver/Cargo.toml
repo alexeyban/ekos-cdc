@@ -1,0 +1,27 @@
+[package]
+name = "cdc-connector-sqlserver"
+description = "ekos-cdc SQL Server connector on SQL Server CDC (EKOS RFC 0305)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait = "0.1"
+base64.workspace = true
+cdc-core.workspace = true
+cdc-runtime.workspace = true
+cdc-state.workspace = true
+futures-util = "0.3"
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "sql-browser-tokio"] }
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["compat"] }
+tracing.workspace = true
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+proptest.workspace = true

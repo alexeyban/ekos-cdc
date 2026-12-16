@@ -1,0 +1,16 @@
+name: update-pairing
+description: A multi-row UPDATE (rows 3 and 4 paired in __$seqval order), updates of the same row twice in one transaction.
+databases: [sqlserver]
+config: { snapshot.mode: no_data }
+tables: [UP]
+setup:
+  - CREATE TABLE APP.UP (ID int PRIMARY KEY, V int, S varchar(10))
+  - "DECLARE @i int = 1; WHILE @i <= 20 BEGIN INSERT INTO APP.UP VALUES (@i, @i, 'seed'); SET @i += 1; END"
+steps:
+  - session: a
+    sql: ["UPDATE UP SET V = V * 10, S = 'all' WHERE ID <= 20", COMMIT]
+  - session: a
+    sql: ["UPDATE UP SET V = 1 WHERE ID = 5", "UPDATE UP SET V = 2 WHERE ID = 5", "UPDATE UP SET S = NULL WHERE ID = 5", COMMIT]
+  - session: a
+    sql: ["UPDATE UP SET V = V WHERE ID = 6", COMMIT]
+expect: { events: 23 }

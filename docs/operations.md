@@ -60,3 +60,22 @@ Logs go to stderr; `--log-format json` for structured logs; `EKOS_CDC_LOG=debug`
 - **A transaction open across the snapshot**: handled. The snapshot reads the oldest open transaction
   from the PDB and streaming starts there (a common user querying `V$TRANSACTION` from `CDB$ROOT` would
   see no PDB transaction).
+
+## SQL Server
+
+- **The offset file** holds one Debezium offset per database (`{"<database>": {commit_lsn, change_lsn,
+  event_serial_no, command_id}}`); `offsets show` prints it, `offsets reset` removes it. `offsets set` is
+  Oracle's (an SCN); for SQL Server use `import --from-debezium` or `reset`.
+- **Lag starts at the capture job.** SQL Server Agent's capture job reads the log in batches (by default 500
+  transactions per scan, 10 scans, then a 5-second pause): a change reaches the change table, and so the
+  connector, only then. `ekos_cdc_milliseconds_behind_source` measures from the commit time. On the
+  conformance host the job delivered about 950 events per second (COMPATIBILITY.md); raise `maxtrans` and
+  `maxscans` with `sys.sp_cdc_change_job` if it falls behind.
+- **No events for a table**: it has no capture instance (`preflight` names it), or the capture job is not
+  running (Agent stopped; the connector logs "no maximum LSN" and waits). A column added after the
+  capture instance was created is absent until a second instance exists (`preflight` prints the statement).
+- **Cleanup.** The cleanup job removes change rows after the retention (3 days by default). A connector
+  stopped for longer loses what was removed, as Debezium does; take a new snapshot
+  (`snapshot.mode=when_needed` with `offsets reset`).
+- **Login warnings** from the TDS driver ("Trusting the server certificate without validation") appear with
+  `database.encrypt=false`, which encrypts only the login; set `EKOS_CDC_LOG=info,tiberius=error` to hide them.

@@ -1,10 +1,16 @@
 name: basic-crud
 description: Snapshot of two rows, then insert, update, delete (with tombstone), each committed alone.
+databases: [oracle, sqlserver]
 tables: [INV]
 setup:
-  - CREATE TABLE inv (id NUMBER(10) PRIMARY KEY, total NUMBER(12,2), note VARCHAR2(100))
-  - INSERT INTO inv VALUES (1, 10.50, 'seed one')
-  - INSERT INTO inv VALUES (2, 20.00, 'seed two')
+  oracle:
+    - CREATE TABLE inv (id NUMBER(10) PRIMARY KEY, total NUMBER(12,2), note VARCHAR2(100))
+    - INSERT INTO inv VALUES (1, 10.50, 'seed one')
+    - INSERT INTO inv VALUES (2, 20.00, 'seed two')
+  sqlserver:
+    - CREATE TABLE APP.INV (ID int PRIMARY KEY, TOTAL numeric(12,2), NOTE varchar(100))
+    - INSERT INTO APP.INV VALUES (1, 10.50, 'seed one')
+    - INSERT INTO APP.INV VALUES (2, 20.00, 'seed two')
 steps:
   - session: a
     sql: ["INSERT INTO inv VALUES (3, 7.25, 'new')", COMMIT]

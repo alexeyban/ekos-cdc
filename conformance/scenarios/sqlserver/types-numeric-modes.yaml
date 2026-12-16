@@ -1,0 +1,11 @@
+name: types-numeric-modes
+description: decimal.handling.mode=string with money and numeric columns.
+databases: [sqlserver]
+config: { decimal.handling.mode: string, snapshot.mode: no_data }
+tables: [NUMS]
+setup:
+  - CREATE TABLE APP.NUMS (ID int PRIMARY KEY, D decimal(12,4), M money, SM smallmoney, N numeric(38,0))
+steps:
+  - session: a
+    sql: ["INSERT INTO NUMS VALUES (1, 12345678.1234, 922337203685477.5807, -214748.3648, 12345678901234567890123456789012345678)", "INSERT INTO NUMS VALUES (2, -0.0001, 0, 0.0001, NULL)", COMMIT]
+expect: { events: 2 }

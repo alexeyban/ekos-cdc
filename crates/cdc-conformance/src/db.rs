@@ -1,0 +1,455 @@
+//! The database seam of the harness (EKOS RFC 0305 §11, finding 4): what a run does to the database
+//! under test — create the scenario's tables, run statements in named sessions and as an admin, write
+//! sentinel rows — and how each tool connects to it.
+
+use crate::scenario::Scenario;
+use anyhow::{Context, Result};
+use std::collections::{BTreeMap, HashMap};
+
+pub const SENTINEL: &str = "CONF_SENTINEL";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Oracle,
+    SqlServer,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Oracle => "oracle",
+            Kind::SqlServer => "sqlserver",
+        }
+    }
+}
+
+/// Where things are. Defaults match `conformance/compose/<database>.yaml`.
+#[derive(Debug, Clone)]
+pub struct Endpoints {
+    pub connect_url: String,
+    pub kafka_external: String,
+    pub kafka_internal: String,
+    pub db_host_internal: String,
+    pub db_host_external: String,
+    pub db_port_external: u16,
+    pub admin_password: String,
+}
+
+impl Endpoints {
+    pub fn for_kind(k: Kind) -> Endpoints {
+        match k {
+            Kind::Oracle => Endpoints {
+                connect_url: "http://127.0.0.1:58083".into(),
+                kafka_external: "127.0.0.1:59092".into(),
+                kafka_internal: "kafka:29092".into(),
+                db_host_internal: "oracle".into(),
+                db_host_external: "127.0.0.1".into(),
+                db_port_external: 51524,
+                admin_password: "ekos-local-only".into(),
+            },
+            Kind::SqlServer => Endpoints {
+                connect_url: "http://127.0.0.1:58183".into(),
+                kafka_external: "127.0.0.1:59192".into(),
+                kafka_internal: "kafka:29092".into(),
+                db_host_internal: "sqlserver".into(),
+                db_host_external: "127.0.0.1".into(),
+                db_port_external: 51433,
+                admin_password: "Ekos-local-only1".into(),
+            },
+        }
+    }
+}
+
+pub trait Db {
+    fn kind(&self) -> Kind;
+    /// Drop and create the scenario's tables and the sentinel table, ready for capture.
+    fn setup(&mut self, s: &Scenario) -> Result<()>;
+    /// One statement in a named application session (`COMMIT`/`ROLLBACK` included).
+    fn session(&mut self, name: &str, sql: &str) -> Result<()>;
+    /// Roll back whatever the sessions left open, and close them.
+    fn end_sessions(&mut self);
+    fn admin(&mut self, sql: &str) -> Result<()>;
+    /// Insert and commit a sentinel row.
+    fn marker(&mut self, id: i64, label: &str) -> Result<()>;
+    /// Connector properties both tools share.
+    fn common_config(&self, s: &Scenario) -> BTreeMap<String, String>;
+    /// How Debezium (inside Docker) and ekos-cdc (on the host) reach the database.
+    fn ref_connection(&self) -> BTreeMap<String, String>;
+    fn sut_connection(&self) -> BTreeMap<String, String>;
+    /// The sentinel table's topic for a prefix.
+    fn sentinel_topic(&self, prefix: &str) -> String;
+}
+
+pub fn open(kind: Kind, e: &Endpoints) -> Result<Box<dyn Db>> {
+    Ok(match kind {
+        Kind::Oracle => Box::new(OracleDb::new(e.clone())),
+        Kind::SqlServer => Box::new(SqlServerDb::new(e.clone())?),
+    })
+}
+
+// ------------------------------------------------------------------------------------------- Oracle
+
+pub struct OracleDb {
+    e: Endpoints,
+    sessions: HashMap<String, oracle::Connection>,
+    admin: Option<oracle::Connection>,
+    marker: Option<oracle::Connection>,
+}
+
+impl OracleDb {
+    fn new(e: Endpoints) -> Self {
+        OracleDb {
+            e,
+            sessions: HashMap::new(),
+            admin: None,
+            marker: None,
+        }
+    }
+    fn pdb(&self) -> String {
+        format!(
+            "//{}:{}/FREEPDB1",
+            self.e.db_host_external, self.e.db_port_external
+        )
+    }
+    fn root(&self) -> String {
+        format!(
+            "//{}:{}/FREE",
+            self.e.db_host_external, self.e.db_port_external
+        )
+    }
+    fn app(&self) -> Result<oracle::Connection> {
+        oracle::Connection::connect("app", "app", self.pdb()).context("connect app@FREEPDB1")
+    }
+}
+
+pub fn oracle_exec(c: &oracle::Connection, sql: &str) -> Result<()> {
+    let t = sql.trim();
+    let upper = t.to_ascii_uppercase();
+    // A PL/SQL block needs its final `;`; a plain statement must not have one.
+    let s = if upper.starts_with("BEGIN") || upper.starts_with("DECLARE") {
+        t
+    } else {
+        t.trim_end_matches(';')
+    };
+    match s.to_ascii_uppercase().as_str() {
+        "COMMIT" => c.commit()?,
+        "ROLLBACK" => c.rollback()?,
+        _ => {
+            c.execute(s, &[])
+                .with_context(|| format!("SQL failed: {s}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn table_list(s: &Scenario, schema: &str, db: Option<&str>) -> String {
+    let q = |t: &str| match db {
+        Some(_) => format!("{schema}.{t}"),
+        None => format!("{schema}.{t}"),
+    };
+    s.tables
+        .iter()
+        .map(|t| q(&t.to_uppercase()))
+        .chain([q(SENTINEL)])
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+impl Db for OracleDb {
+    fn kind(&self) -> Kind {
+        Kind::Oracle
+    }
+
+    fn setup(&mut self, s: &Scenario) -> Result<()> {
+        let c = self.app()?;
+        for t in s.tables.iter().map(String::as_str).chain([SENTINEL]) {
+            let _ = c.execute(&format!("DROP TABLE {t} PURGE"), &[]);
+        }
+        oracle_exec(
+            &c,
+            &format!("CREATE TABLE {SENTINEL} (id NUMBER(10) PRIMARY KEY, label VARCHAR2(20))"),
+        )?;
+        for st in s.setup_for("oracle") {
+            oracle_exec(&c, &st)?;
+        }
+        for t in s.tables.iter().map(String::as_str).chain([SENTINEL]) {
+            oracle_exec(
+                &c,
+                &format!("ALTER TABLE {t} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS"),
+            )?;
+        }
+        c.commit()?;
+        Ok(())
+    }
+
+    fn session(&mut self, name: &str, sql: &str) -> Result<()> {
+        if !self.sessions.contains_key(name) {
+            let c = self.app()?;
+            self.sessions.insert(name.to_string(), c);
+        }
+        oracle_exec(&self.sessions[name], sql)
+    }
+
+    fn end_sessions(&mut self) {
+        for (_, c) in self.sessions.drain() {
+            let _ = c.rollback();
+        }
+    }
+
+    fn admin(&mut self, sql: &str) -> Result<()> {
+        if self.admin.is_none() {
+            self.admin = Some(oracle::Connection::connect(
+                "system",
+                &self.e.admin_password,
+                self.root(),
+            )?);
+        }
+        oracle_exec(self.admin.as_ref().expect("set"), sql)
+    }
+
+    fn marker(&mut self, id: i64, label: &str) -> Result<()> {
+        if self.marker.is_none() {
+            self.marker = Some(self.app()?);
+        }
+        let c = self.marker.as_ref().expect("set");
+        oracle_exec(
+            c,
+            &format!("INSERT INTO {SENTINEL} VALUES ({id}, '{label}')"),
+        )?;
+        c.commit()?;
+        Ok(())
+    }
+
+    fn common_config(&self, s: &Scenario) -> BTreeMap<String, String> {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "connector.class".into(),
+            "io.debezium.connector.oracle.OracleConnector".into(),
+        );
+        m.insert("database.dbname".into(), "FREE".into());
+        m.insert("database.pdb.name".into(), "FREEPDB1".into());
+        m.insert("table.include.list".into(), table_list(s, "APP", None));
+        m
+    }
+
+    fn ref_connection(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("database.hostname".into(), self.e.db_host_internal.clone()),
+            ("database.port".into(), "1521".into()),
+            ("database.user".into(), "c##dbzuser".into()),
+            ("database.password".into(), "dbz".into()),
+        ])
+    }
+
+    fn sut_connection(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("database.hostname".into(), self.e.db_host_external.clone()),
+            ("database.port".into(), self.e.db_port_external.to_string()),
+            ("database.user".into(), "c##ekoscdc".into()),
+            ("database.password".into(), "ekoscdc".into()),
+        ])
+    }
+
+    fn sentinel_topic(&self, prefix: &str) -> String {
+        format!("{prefix}.APP.{SENTINEL}")
+    }
+}
+
+// --------------------------------------------------------------------------------------- SQL Server
+
+pub const SQLSERVER_DB: &str = "conf";
+
+type Tds = tiberius::Client<tokio_util::compat::Compat<tokio::net::TcpStream>>;
+
+/// SQL Server through `tiberius` on a private current-thread runtime (the harness is synchronous).
+/// Sessions run with `IMPLICIT_TRANSACTIONS ON`, so a scenario's statements open a transaction that
+/// lasts until its `COMMIT` / `ROLLBACK`, as Oracle's do.
+pub struct SqlServerDb {
+    e: Endpoints,
+    rt: tokio::runtime::Runtime,
+    sessions: HashMap<String, Tds>,
+    admin: Option<Tds>,
+    marker: Option<Tds>,
+}
+
+impl SqlServerDb {
+    fn new(e: Endpoints) -> Result<Self> {
+        Ok(SqlServerDb {
+            e,
+            rt: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?,
+            sessions: HashMap::new(),
+            admin: None,
+            marker: None,
+        })
+    }
+
+    fn connect(&self, user: &str, password: &str, implicit: bool) -> Result<Tds> {
+        use tokio_util::compat::TokioAsyncWriteCompatExt;
+        let mut cfg = tiberius::Config::new();
+        cfg.host(&self.e.db_host_external);
+        cfg.port(self.e.db_port_external);
+        cfg.database(SQLSERVER_DB);
+        cfg.authentication(tiberius::AuthMethod::sql_server(user, password));
+        cfg.encryption(tiberius::EncryptionLevel::Off);
+        cfg.trust_cert();
+        self.rt.block_on(async {
+            let tcp = tokio::net::TcpStream::connect(cfg.get_addr()).await?;
+            tcp.set_nodelay(true)?;
+            let mut c = tiberius::Client::connect(cfg, tcp.compat_write()).await?;
+            if implicit {
+                c.simple_query("SET IMPLICIT_TRANSACTIONS ON")
+                    .await?
+                    .into_results()
+                    .await?;
+            }
+            Ok::<_, anyhow::Error>(c)
+        })
+    }
+
+    fn run(rt: &tokio::runtime::Runtime, c: &mut Tds, sql: &str) -> Result<()> {
+        // T-SQL keeps a statement's `;` (MERGE requires it).
+        let t = sql.trim();
+        let s = match t.trim_end_matches(';').to_ascii_uppercase().as_str() {
+            "COMMIT" => "IF @@TRANCOUNT > 0 COMMIT".to_string(),
+            "ROLLBACK" => "IF @@TRANCOUNT > 0 ROLLBACK".to_string(),
+            _ => t.to_string(),
+        };
+        rt.block_on(async {
+            c.simple_query(s.as_str()).await?.into_results().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .with_context(|| format!("SQL failed: {s}"))
+    }
+
+    fn sa(&mut self) -> Result<&mut Tds> {
+        if self.admin.is_none() {
+            let pw = self.e.admin_password.clone();
+            self.admin = Some(self.connect("sa", &pw, false)?);
+        }
+        Ok(self.admin.as_mut().expect("set"))
+    }
+
+    fn sa_exec(&mut self, sql: &str) -> Result<()> {
+        self.sa()?;
+        let c = self.admin.as_mut().expect("set");
+        Self::run(&self.rt, c, sql)
+    }
+}
+
+impl Db for SqlServerDb {
+    fn kind(&self) -> Kind {
+        Kind::SqlServer
+    }
+
+    fn setup(&mut self, s: &Scenario) -> Result<()> {
+        let tables: Vec<String> = s
+            .tables
+            .iter()
+            .map(|t| t.to_uppercase())
+            .chain([SENTINEL.to_string()])
+            .collect();
+        // Every table of schema APP goes, not only this scenario's: the snapshot describes all of a
+        // database's tables, so an earlier scenario's leftovers would be part of the comparison.
+        self.sa_exec(
+            "DECLARE @t sysname, @s nvarchar(400); \
+             DECLARE c CURSOR LOCAL FOR SELECT name FROM sys.tables WHERE schema_id = SCHEMA_ID('APP'); \
+             OPEN c; FETCH NEXT FROM c INTO @t; \
+             WHILE @@FETCH_STATUS = 0 BEGIN \
+               IF EXISTS (SELECT 1 FROM cdc.change_tables WHERE source_object_id = OBJECT_ID('APP.' + QUOTENAME(@t))) \
+                 EXEC sys.sp_cdc_disable_table @source_schema = N'APP', @source_name = @t, @capture_instance = N'all'; \
+               SET @s = N'DROP TABLE APP.' + QUOTENAME(@t); EXEC(@s); \
+               FETCH NEXT FROM c INTO @t; END; \
+             CLOSE c; DEALLOCATE c",
+        )?;
+        self.sa_exec(&format!(
+            "CREATE TABLE APP.{SENTINEL} (ID int PRIMARY KEY, LABEL varchar(20))"
+        ))?;
+        for st in s.setup_for("sqlserver") {
+            self.sa_exec(&st)?;
+        }
+        for t in &tables {
+            if s.capture_later.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                continue;
+            }
+            // A setup that enabled the table itself (a captured column list) keeps its instance.
+            self.sa_exec(&format!(
+                "IF NOT EXISTS (SELECT 1 FROM cdc.change_tables WHERE source_object_id = OBJECT_ID('APP.{t}')) \
+                 EXEC sys.sp_cdc_enable_table @source_schema = N'APP', @source_name = N'{t}', @role_name = NULL, @supports_net_changes = 0"
+            ))?;
+        }
+        Ok(())
+    }
+
+    fn session(&mut self, name: &str, sql: &str) -> Result<()> {
+        if !self.sessions.contains_key(name) {
+            let c = self.connect("app", "App-local-only1", true)?;
+            self.sessions.insert(name.to_string(), c);
+        }
+        let c = self.sessions.get_mut(name).expect("inserted");
+        Self::run(&self.rt, c, sql)
+    }
+
+    fn end_sessions(&mut self) {
+        let names: Vec<String> = self.sessions.keys().cloned().collect();
+        for n in names {
+            if let Some(mut c) = self.sessions.remove(&n) {
+                let _ = Self::run(&self.rt, &mut c, "ROLLBACK");
+            }
+        }
+    }
+
+    fn admin(&mut self, sql: &str) -> Result<()> {
+        self.sa_exec(sql)
+    }
+
+    fn marker(&mut self, id: i64, label: &str) -> Result<()> {
+        if self.marker.is_none() {
+            self.marker = Some(self.connect("app", "App-local-only1", false)?);
+        }
+        let c = self.marker.as_mut().expect("set");
+        Self::run(
+            &self.rt,
+            c,
+            &format!("INSERT INTO APP.{SENTINEL} VALUES ({id}, '{label}')"),
+        )
+    }
+
+    fn common_config(&self, s: &Scenario) -> BTreeMap<String, String> {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "connector.class".into(),
+            "io.debezium.connector.sqlserver.SqlServerConnector".into(),
+        );
+        m.insert("database.names".into(), SQLSERVER_DB.into());
+        m.insert("database.encrypt".into(), "false".into());
+        m.insert(
+            "table.include.list".into(),
+            table_list(s, "APP", Some(SQLSERVER_DB)),
+        );
+        m
+    }
+
+    fn ref_connection(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("database.hostname".into(), self.e.db_host_internal.clone()),
+            ("database.port".into(), "1433".into()),
+            ("database.user".into(), "dbzuser".into()),
+            ("database.password".into(), "Dbz-local-only1".into()),
+        ])
+    }
+
+    fn sut_connection(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("database.hostname".into(), self.e.db_host_external.clone()),
+            ("database.port".into(), self.e.db_port_external.to_string()),
+            ("database.user".into(), "ekoscdc".into()),
+            ("database.password".into(), "Ekoscdc-local-only1".into()),
+        ])
+    }
+
+    fn sentinel_topic(&self, prefix: &str) -> String {
+        format!("{prefix}.{SQLSERVER_DB}.APP.{SENTINEL}")
+    }
+}

@@ -1,0 +1,12 @@
+name: snapshot-isolation-read_committed
+description: snapshot.isolation.mode=read_committed on a 500-row table, then changes.
+databases: [sqlserver]
+config: { snapshot.isolation.mode: read_committed }
+tables: [SI]
+setup:
+  - CREATE TABLE APP.SI (ID int PRIMARY KEY, V varchar(20))
+  - "DECLARE @i int = 1; WHILE @i <= 500 BEGIN INSERT INTO APP.SI VALUES (@i, CONCAT('row ', @i)); SET @i += 1; END"
+steps:
+  - session: a
+    sql: ["UPDATE SI SET V = 'changed' WHERE ID = 250", "INSERT INTO SI VALUES (501, 'new')", COMMIT]
+expect: { events: 502 }

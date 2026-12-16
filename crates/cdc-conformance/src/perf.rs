@@ -1,10 +1,11 @@
 //! Performance runs (RFC 0301 §Performance): one tool at a time on the same host, the same generated
 //! load, the same Kafka. Numbers are published only from recorded runs.
 
+use crate::db::{self, Kind};
 use crate::record;
-use crate::run::{Env, SENTINEL};
+use crate::run::Env;
+use crate::scenario::Scenario;
 use anyhow::{Context, Result, bail};
-use oracle::Connection;
 use rdkafka::consumer::Consumer;
 use serde_json::{Value as Json, json};
 use std::process::{Child, Command, Stdio};
@@ -13,17 +14,6 @@ use std::time::{Duration, Instant};
 pub struct PerfSpec {
     pub transactions: u64,
     pub rows_per_tx: u64,
-}
-
-fn connect_app(env: &Env) -> Result<Connection> {
-    Ok(Connection::connect(
-        "app",
-        "app",
-        format!(
-            "//{}:{}/FREEPDB1",
-            env.oracle_host_external, env.oracle_port_external
-        ),
-    )?)
 }
 
 fn high_watermark(c: &rdkafka::consumer::BaseConsumer, topic: &str) -> i64 {
@@ -63,85 +53,99 @@ impl Mem {
     }
 }
 
-fn setup(env: &Env) -> Result<()> {
-    let c = connect_app(env)?;
-    for t in ["PERF", SENTINEL] {
-        let _ = c.execute(&format!("DROP TABLE {t} PURGE"), &[]);
-    }
-    c.execute("CREATE TABLE perf (id NUMBER(10) PRIMARY KEY, v VARCHAR2(50), n NUMBER(12,2), d DATE, ts TIMESTAMP(6))", &[])?;
-    c.execute(
-        &format!("CREATE TABLE {SENTINEL} (id NUMBER(10) PRIMARY KEY, label VARCHAR2(20))"),
-        &[],
-    )?;
-    for t in ["PERF", SENTINEL] {
-        c.execute(
-            &format!("ALTER TABLE {t} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS"),
-            &[],
-        )?;
-    }
-    Ok(())
+/// The perf table as a scenario, so each database's own setup creates it (`db.rs`).
+fn perf_scenario() -> Scenario {
+    let yaml = r#"
+name: perf
+databases: [oracle, sqlserver]
+config: { snapshot.mode: no_data }
+tables: [PERF]
+setup:
+  oracle:
+    - CREATE TABLE perf (id NUMBER(10) PRIMARY KEY, v VARCHAR2(50), n NUMBER(12,2), d DATE, ts TIMESTAMP(6))
+  sqlserver:
+    - CREATE TABLE APP.PERF (ID int PRIMARY KEY, V varchar(50), N numeric(12,2), D date, TS datetime2(6))
+"#;
+    serde_yaml::from_str(yaml).expect("the perf scenario parses")
 }
 
-fn config(prefix: &str) -> serde_json::Map<String, Json> {
-    let mut m = serde_json::Map::new();
-    m.insert(
-        "connector.class".into(),
-        json!("io.debezium.connector.oracle.OracleConnector"),
-    );
-    m.insert("database.dbname".into(), json!("FREE"));
-    m.insert("database.pdb.name".into(), json!("FREEPDB1"));
-    m.insert(
-        "table.include.list".into(),
-        json!(format!("APP.PERF,APP.{SENTINEL}")),
-    );
-    m.insert("snapshot.mode".into(), json!("no_data"));
-    m.insert("topic.prefix".into(), json!(prefix));
-    m
+/// Sessions that generate the SQL Server load together.
+const SQLSERVER_SESSIONS: i64 = 10;
+
+/// One statement that inserts the load, `rows` rows per transaction, `tx` transactions from `first`.
+fn load_sql(kind: Kind, first: i64, tx: i64, rows: i64) -> String {
+    match kind {
+        Kind::Oracle => format!(
+            "BEGIN FOR i IN 0..{tx} - 1 LOOP FOR j IN 1..{rows} LOOP \
+               INSERT INTO perf VALUES (i * {rows} + j, 'row ' || (i * {rows} + j), MOD(i, 1000) + 0.25, DATE '2026-12-15', SYSTIMESTAMP); \
+             END LOOP; COMMIT; END LOOP; END;"
+        ),
+        // One session's share: SQL Server refuses delayed durability while CDC is on, and one fsync per
+        // commit from a single session would measure the disk, so the load runs in `SQLSERVER_SESSIONS`
+        // sessions at once, each committing its own range (`first` is its first transaction).
+        Kind::SqlServer => format!(
+            "SET NOCOUNT ON; DECLARE @i int = 0, @j int; WHILE @i < {tx} BEGIN BEGIN TRANSACTION; SET @j = 1; \
+               WHILE @j <= {rows} BEGIN INSERT INTO APP.PERF VALUES ((@i + {first}) * {rows} + @j, CONCAT('row ', (@i + {first}) * {rows} + @j), \
+               ((@i + {first}) % 1000) + 0.25, '2026-12-15', SYSDATETIME()); SET @j += 1; END; COMMIT; SET @i += 1; END"
+        ),
+    }
+}
+
+fn connect_container(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Oracle => "ekos-cdc-conf-connect-1",
+        Kind::SqlServer => "ekos-cdc-conf-mssql-connect-1",
+    }
 }
 
 /// Runs one tool. Returns the measurements.
 fn one(env: &Env, tool: &str, spec: &PerfSpec, dir: &std::path::Path) -> Result<Json> {
-    setup(env)?;
+    let sc = perf_scenario();
+    let mut database = db::open(env.kind, &env.endpoints)?;
+    database.setup(&sc)?;
     let id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs()
         % 100_000_000;
     let prefix = format!("perf{tool}{id}");
-    let consumer = record::consumer(&env.kafka_external)?;
+    let consumer = record::consumer(&env.endpoints.kafka_external)?;
     let start = Instant::now();
     let mut child: Option<Child> = None;
+    let mut cfg: serde_json::Map<String, Json> = database
+        .common_config(&sc)
+        .into_iter()
+        .chain(sc.config_for_db(env.kind.name()))
+        .map(|(k, v)| (k, json!(v)))
+        .collect();
+    cfg.insert("topic.prefix".into(), json!(prefix));
     let mem = if tool == "debezium" {
-        let mut cfg = config(&prefix);
         cfg.insert("tasks.max".into(), json!("1"));
-        cfg.insert("database.hostname".into(), json!(env.oracle_host_internal));
-        cfg.insert("database.port".into(), json!("1521"));
-        cfg.insert("database.user".into(), json!("c##dbzuser"));
-        cfg.insert("database.password".into(), json!("dbz"));
+        for (k, v) in database.ref_connection() {
+            cfg.insert(k, json!(v));
+        }
         cfg.insert(
             "schema.history.internal.kafka.bootstrap.servers".into(),
-            json!(env.kafka_internal),
+            json!(env.endpoints.kafka_internal),
         );
         cfg.insert(
             "schema.history.internal.kafka.topic".into(),
             json!(format!("{prefix}.schemahistory")),
         );
         let r = reqwest::blocking::Client::new()
-            .put(format!("{}/connectors/{prefix}/config", env.connect_url))
+            .put(format!(
+                "{}/connectors/{prefix}/config",
+                env.endpoints.connect_url
+            ))
             .json(&cfg)
             .send()?;
         if !r.status().is_success() {
             bail!("Connect refused: {}", r.text()?);
         }
-        Mem::Container("ekos-cdc-conf-connect-1".into())
+        Mem::Container(connect_container(env.kind).into())
     } else {
-        let mut cfg = config(&prefix);
-        cfg.insert("database.hostname".into(), json!(env.oracle_host_external));
-        cfg.insert(
-            "database.port".into(),
-            json!(env.oracle_port_external.to_string()),
-        );
-        cfg.insert("database.user".into(), json!("c##ekoscdc"));
-        cfg.insert("database.password".into(), json!("ekoscdc"));
+        for (k, v) in database.sut_connection() {
+            cfg.insert(k, json!(v));
+        }
         cfg.insert(
             "offset.storage.file.filename".into(),
             json!(dir.join(format!("{prefix}.offsets")).display().to_string()),
@@ -153,7 +157,7 @@ fn one(env: &Env, tool: &str, spec: &PerfSpec, dir: &std::path::Path) -> Result<
         cfg.insert("ekos.sink.type".into(), json!("kafka"));
         cfg.insert(
             "ekos.sink.kafka.bootstrap.servers".into(),
-            json!(env.kafka_external),
+            json!(env.endpoints.kafka_external),
         );
         let text: String = cfg
             .iter()
@@ -174,16 +178,11 @@ fn one(env: &Env, tool: &str, spec: &PerfSpec, dir: &std::path::Path) -> Result<
         Mem::Pid(pid)
     };
     // Start-up: until the first sentinel row arrives.
-    let marker = connect_app(env)?;
-    let sentinel = format!("{prefix}.APP.{SENTINEL}");
+    let sentinel = database.sentinel_topic(&prefix);
     let mut n = 0;
     let startup = loop {
         n += 1;
-        marker.execute(
-            &format!("INSERT INTO {SENTINEL} VALUES ({n}, 'start')"),
-            &[],
-        )?;
-        marker.commit()?;
+        database.marker(n, "start")?;
         std::thread::sleep(Duration::from_millis(250));
         if high_watermark(&consumer, &sentinel) > 0 {
             break start.elapsed();
@@ -194,21 +193,41 @@ fn one(env: &Env, tool: &str, spec: &PerfSpec, dir: &std::path::Path) -> Result<
     };
     let idle_mem = mem.sample();
     // Load: PL/SQL in one round trip, sampled memory meanwhile.
-    let topic = format!("{prefix}.APP.PERF");
+    let topic = sentinel.replace(db::SENTINEL, "PERF");
     let total_events = (spec.transactions * spec.rows_per_tx) as i64;
     let gen_start = Instant::now();
     let (tx_n, rows) = (spec.transactions as i64, spec.rows_per_tx as i64);
     let loader = std::thread::spawn({
         let env = env.clone();
         move || -> Result<f64> {
-            let c = connect_app(&env)?;
             let t = Instant::now();
-            c.execute(
-                "BEGIN FOR i IN 0..:1 - 1 LOOP FOR j IN 1..:2 LOOP \
-                   INSERT INTO perf VALUES (i * :2 + j, 'row ' || (i * :2 + j), MOD(i, 1000) + 0.25, DATE '2026-12-15', SYSTIMESTAMP); \
-                 END LOOP; COMMIT; END LOOP; END;",
-                &[&tx_n, &rows],
-            )?;
+            match env.kind {
+                Kind::Oracle => {
+                    let mut c = db::open(env.kind, &env.endpoints)?;
+                    c.session("load", &load_sql(env.kind, 0, tx_n, rows))?;
+                }
+                Kind::SqlServer => {
+                    let share = tx_n / SQLSERVER_SESSIONS;
+                    let workers: Vec<_> = (0..SQLSERVER_SESSIONS)
+                        .map(|k| {
+                            let env = env.clone();
+                            let n = if k == SQLSERVER_SESSIONS - 1 {
+                                tx_n - share * k
+                            } else {
+                                share
+                            };
+                            std::thread::spawn(move || -> Result<()> {
+                                let mut c = db::open(env.kind, &env.endpoints)?;
+                                c.admin(&load_sql(env.kind, share * k, n, rows))
+                            })
+                        })
+                        .collect();
+                    for w in workers {
+                        w.join()
+                            .map_err(|_| anyhow::anyhow!("a load session panicked"))??;
+                    }
+                }
+            }
             Ok(t.elapsed().as_secs_f64())
         }
     });
@@ -242,7 +261,7 @@ fn one(env: &Env, tool: &str, spec: &PerfSpec, dir: &std::path::Path) -> Result<
     let lag_after_load = loaded_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
     if tool == "debezium" {
         let _ = reqwest::blocking::Client::new()
-            .delete(format!("{}/connectors/{prefix}", env.connect_url))
+            .delete(format!("{}/connectors/{prefix}", env.endpoints.connect_url))
             .send();
     }
     if let Some(mut c) = child {

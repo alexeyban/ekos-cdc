@@ -7,7 +7,7 @@ use cdc_core::filters::Filters;
 use oracle::Connection;
 
 pub struct Check {
-    pub name: &'static str,
+    pub name: String,
     pub ok: bool,
     pub detail: String,
     pub fix: Vec<String>,
@@ -30,7 +30,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
         Ok(c) => c,
         Err(e) => {
             out.push(Check {
-                name: "connect",
+                name: "connect".into(),
                 ok: false,
                 detail: format!("{}@{}: {e}", cfg.user, cfg.connect),
                 fix: vec![
@@ -42,7 +42,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
         }
     };
     out.push(Check {
-        name: "connect",
+        name: "connect".into(),
         ok: true,
         detail: format!("{}@{}", cfg.user, cfg.connect),
         fix: vec![],
@@ -50,7 +50,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
 
     match one(&conn, "SELECT log_mode FROM v$database") {
         Ok(m) => out.push(Check {
-            name: "archivelog",
+            name: "archivelog".into(),
             ok: m == "ARCHIVELOG",
             detail: format!("log_mode = {m}"),
             fix: vec![
@@ -63,7 +63,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
             ],
         }),
         Err(e) => out.push(Check {
-            name: "archivelog",
+            name: "archivelog".into(),
             ok: false,
             detail: format!("cannot read V$DATABASE: {e}"),
             fix: vec![format!(
@@ -73,7 +73,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
     }
     if let Ok(s) = one(&conn, "SELECT supplemental_log_data_min FROM v$database") {
         out.push(Check {
-            name: "supplemental logging (database)",
+            name: "supplemental logging (database)".into(),
             ok: s == "YES" || s == "IMPLICIT",
             detail: format!("supplemental_log_data_min = {s}"),
             fix: vec!["ALTER DATABASE ADD SUPPLEMENTAL LOG DATA;".into()],
@@ -115,7 +115,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
     for (name, sql, fix) in probes {
         let ok = can(&conn, sql);
         out.push(Check {
-            name: "select grant",
+            name: "select grant".into(),
             ok,
             detail: name.to_string(),
             fix: vec![fix.replace("{u}", &user)],
@@ -127,13 +127,13 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
         .collect();
     let has = |p: &str| privs.iter().any(|x| x == p);
     out.push(Check {
-        name: "LOGMINING",
+        name: "LOGMINING".into(),
         ok: has("LOGMINING"),
         detail: "system privilege".into(),
         fix: vec![format!("GRANT LOGMINING TO {user} CONTAINER=ALL;")],
     });
     out.push(Check {
-        name: "CREATE TABLE",
+        name: "CREATE TABLE".into(),
         ok: has("CREATE TABLE"),
         detail: format!("for the flush table {}", cfg.flush_table),
         fix: vec![
@@ -143,7 +143,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
     });
     let dbms_logmnr = conn.execute("BEGIN SYS.DBMS_LOGMNR.END_LOGMNR; EXCEPTION WHEN OTHERS THEN IF SQLCODE IN (-1306, -1307) THEN NULL; ELSE RAISE; END IF; END;", &[]).is_ok();
     out.push(Check {
-        name: "EXECUTE ON DBMS_LOGMNR",
+        name: "EXECUTE ON DBMS_LOGMNR".into(),
         ok: dbms_logmnr,
         detail: "package".into(),
         fix: vec![format!(
@@ -167,7 +167,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
                 .filter(|t| filters.table(&t.id.schema, &t.id.table))
                 .collect();
             out.push(Check {
-                name: "captured tables",
+                name: "captured tables".into(),
                 ok: !captured.is_empty(),
                 detail: format!("{} matched by the include lists: {}", captured.len(), captured.iter().map(|t| t.id.schema_table()).collect::<Vec<_>>().join(", ")),
                 fix: vec![format!("GRANT SELECT ANY TABLE, FLASHBACK ANY TABLE TO {user} CONTAINER=ALL;  -- or per table: GRANT SELECT, FLASHBACK ON <table> TO {user};")],
@@ -177,7 +177,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
                     .query_row_as("SELECT COUNT(*) FROM all_log_groups WHERE owner = :1 AND table_name = :2 AND log_group_type = 'ALL COLUMN LOGGING'", &[&t.id.schema, &t.id.table])
                     .unwrap_or(0);
                 out.push(Check {
-                    name: "table supplemental logging",
+                    name: "table supplemental logging".into(),
                     ok: n > 0,
                     detail: t.id.schema_table(),
                     fix: vec![format!(
@@ -203,7 +203,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
                     None => false,
                 };
                 out.push(Check {
-                    name: "snapshot read",
+                    name: "snapshot read".into(),
                     ok: flash,
                     detail: t.id.schema_table(),
                     fix: vec![format!(
@@ -233,7 +233,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
                             .unwrap_or(0)
                             > 0;
                     out.push(Check {
-                        name: "signal table",
+                        name: "signal table".into(),
                         ok: granted,
                         detail: format!(
                             "INSERT on {schema}.{table} for incremental snapshot watermarks"
@@ -246,7 +246,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
             }
             let ddl = pdb.query_row_as::<String>("SELECT DBMS_METADATA.GET_DDL('TABLE', table_name, owner) FROM all_tables WHERE ROWNUM = 1", &[]).is_ok();
             out.push(Check {
-                name: "DDL text (optional)",
+                name: "DDL text (optional)".into(),
                 ok: ddl,
                 detail: "DBMS_METADATA for schema-change events identical to Debezium's".into(),
                 fix: vec![format!(
@@ -255,7 +255,7 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
             });
         }
         Err(e) => out.push(Check {
-            name: "PDB",
+            name: "PDB".into(),
             ok: false,
             detail: format!("ALTER SESSION SET CONTAINER: {e}"),
             fix: vec![format!("GRANT SET CONTAINER TO {user} CONTAINER=ALL;")],
@@ -265,10 +265,22 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
 }
 
 /// Whether the checks pass: every check except the optional DDL text.
+/// SQL Server's checks (crate `cdc-connector-sqlserver`) in the same shape.
+pub fn from_sqlserver(v: Vec<cdc_connector_sqlserver::preflight::Check>) -> Vec<Check> {
+    v.into_iter()
+        .map(|c| Check {
+            name: c.name,
+            ok: c.ok,
+            detail: c.detail,
+            fix: c.fix,
+        })
+        .collect()
+}
+
 pub fn passed(checks: &[Check]) -> bool {
     checks
         .iter()
-        .all(|c| c.ok || c.name == "DDL text (optional)")
+        .all(|c| c.ok || c.name.ends_with("(optional)"))
 }
 
 /// The DBA script: every failed check's fix, once each, in order.
@@ -308,11 +320,13 @@ pub fn print(checks: &[Check]) -> bool {
     }
     let all = checks
         .iter()
-        .all(|c| c.ok || c.name == "DDL text (optional)");
+        .all(|c| c.ok || c.name.ends_with("(optional)"));
     if script.is_empty() {
         println!("\nNothing to change.");
     } else {
-        println!("\n-- DBA script (run as SYSDBA; ekos-cdc changes nothing itself):");
+        println!(
+            "\n-- DBA script (run as a DBA: SYSDBA on Oracle, sysadmin or db_owner on SQL Server; ekos-cdc changes nothing itself):"
+        );
         let mut seen = std::collections::HashSet::new();
         for s in script {
             if seen.insert(s.clone()) {

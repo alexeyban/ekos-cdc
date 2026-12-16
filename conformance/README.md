@@ -13,6 +13,7 @@ two streams event by event. An empty diff, apart from the reviewed entries in
 | Oracle | Oracle Database Free 23.26 (`gvenzl/oracle-free@sha256:48a3d9db…`) |
 | Kafka | Apache Kafka 4.4.0, KRaft, one node |
 | Oracle JDBC driver (for Debezium) | ojdbc11 23.26.4.0.0, downloaded from Maven Central, checksum checked, never committed |
+| SQL Server | SQL Server 2022 Developer (`mcr.microsoft.com/mssql/server@sha256:11927f5e…`), SQL Server Agent on |
 
 ## Run it
 
@@ -24,6 +25,16 @@ cargo build --release
 export LD_LIBRARY_PATH=<Oracle Instant Client directory>
 target/release/cdc-conf run conformance/scenarios/shared conformance/scenarios/oracle \
   --mode live --sut-bin target/release/ekos-cdc
+```
+
+SQL Server (EKOS RFC 0305; Debezium's image bundles its SQL Server connector and Microsoft's JDBC
+driver, and ekos-cdc needs no client library):
+
+```bash
+docker compose -f conformance/compose/sqlserver.yaml up -d
+conformance/scripts/prepare-sqlserver.sh       # databases conf and conf2, schema APP, three logins
+target/release/cdc-conf run conformance/scenarios/shared conformance/scenarios/sqlserver \
+  --database sqlserver --mode live --sut-bin target/release/ekos-cdc
 ```
 
 Each run writes `conformance/runs/<scenario>-<id>/` with `ref.jsonl` and `sut.jsonl` (every record of
@@ -75,6 +86,20 @@ every committed recording compares equal to itself and catches one planted chang
 tombstones off), keys (composite, none, `message.key.columns`), primary-key update, a 1,000-row snapshot
 of two tables, transactions (50 statements, rollback, savepoint rollback, interleaved sessions), and one
 table per type family (numeric, text, time, binary and LOB) through both the snapshot and streaming.
+
+A scenario names its databases (`databases: [oracle, sqlserver]`). Where the dialects differ, `setup` and a
+step's `sql` are maps keyed by database, and `config_for` adds properties for one database; plain SQL both
+accept stays shared. SQL Server sessions run with `IMPLICIT_TRANSACTIONS ON`, so `COMMIT` means what it
+means on Oracle. `golden_ignore` leaves row fields out of golden comparisons (a `rowversion` is the
+database's own counter); SQL Server's source times are masked in golden mode (commit times at millisecond
+precision coincide or not from run to run).
+
+`scenarios/sqlserver/`: every type family through the snapshot and streaming, each handling mode, LOB
+before images, update pairing, `MERGE`, two tables in one transaction, `function` query mode, the four
+non-default snapshot isolation modes, a table enabled while streaming, a capture-instance switch (add a
+column, second instance, drop the first), the capture job stopped for 30 s, a captured column list with a
+computed and a sparse column, two databases with a kill in between, and `kill -9` with a 3,000-row
+transaction committed while ekos-cdc is down.
 
 `scenarios/oracle/`: a transaction open across log switches and an archive, `SQL_REDO` over 4,000
 characters, `ADD COLUMN` while both keep up, DDL while ekos-cdc is down (the hybrid decoder), `kill -9` in

@@ -1,0 +1,16 @@
+name: query-mode-function
+description: data.query.mode=function (cdc.fn_cdc_get_all_changes_*) on a mixed workload.
+databases: [sqlserver]
+config: { data.query.mode: function }
+tables: [QF]
+setup:
+  - CREATE TABLE APP.QF (ID int PRIMARY KEY, V varchar(10), L varchar(max))
+  - INSERT INTO APP.QF VALUES (1, 'seed', 'lob')
+steps:
+  - session: a
+    sql: ["INSERT INTO QF VALUES (2, 'two', NULL)", "UPDATE QF SET V = 'one!' WHERE ID = 1", COMMIT]
+  - session: a
+    sql: ["UPDATE QF SET ID = 3 WHERE ID = 2", COMMIT]
+  - session: a
+    sql: ["DELETE FROM QF WHERE ID = 1", COMMIT]
+expect: { events: 8 }

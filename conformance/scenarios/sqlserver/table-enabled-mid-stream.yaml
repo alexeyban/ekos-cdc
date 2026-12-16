@@ -1,0 +1,14 @@
+name: table-enabled-mid-stream
+description: A captured table gets its capture instance while both tools stream; its changes follow.
+databases: [sqlserver]
+config: { snapshot.mode: no_data }
+tables: [LATE]
+capture_later: [LATE]
+setup:
+  - CREATE TABLE APP.LATE (ID int PRIMARY KEY, V varchar(10))
+steps:
+  - admin: "EXEC sys.sp_cdc_enable_table @source_schema = N'APP', @source_name = N'LATE', @role_name = NULL, @capture_instance = N'APP_LATE_mid'"
+  - sleep_ms: 8000
+  - session: a
+    sql: ["INSERT INTO LATE VALUES (1, 'one')", "UPDATE LATE SET V = 'uno' WHERE ID = 1", COMMIT]
+expect: { events: 2 }

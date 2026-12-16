@@ -1,0 +1,16 @@
+name: capture-job-stopped
+description: The capture job stopped for 30 s while changes are made, then started; nothing is lost.
+databases: [sqlserver]
+config: { snapshot.mode: no_data }
+tables: [CJ]
+setup:
+  - CREATE TABLE APP.CJ (ID int PRIMARY KEY, V varchar(10))
+steps:
+  - admin: "EXEC msdb.dbo.sp_stop_job @job_name = N'cdc.conf_capture'"
+  - session: a
+    sql: ["INSERT INTO CJ VALUES (1, 'while')", COMMIT]
+  - session: a
+    sql: ["INSERT INTO CJ VALUES (2, 'stopped')", "UPDATE CJ SET V = 'x' WHERE ID = 1", COMMIT]
+  - sleep_ms: 30000
+  - admin: "EXEC msdb.dbo.sp_start_job @job_name = N'cdc.conf_capture'"
+expect: { events: 3 }

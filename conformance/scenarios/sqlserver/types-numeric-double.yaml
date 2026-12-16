@@ -1,0 +1,11 @@
+name: types-numeric-double
+description: decimal.handling.mode=double.
+databases: [sqlserver]
+config: { decimal.handling.mode: double, snapshot.mode: no_data }
+tables: [NUMD]
+setup:
+  - CREATE TABLE APP.NUMD (ID int PRIMARY KEY, D decimal(12,4), M money, N numeric(38,0))
+steps:
+  - session: a
+    sql: ["INSERT INTO NUMD VALUES (1, 12345678.1234, 922337203685477.5807, 12345678901234567890123456789012345678)", "INSERT INTO NUMD VALUES (2, -0.0001, 0, NULL)", COMMIT]
+expect: { events: 2 }

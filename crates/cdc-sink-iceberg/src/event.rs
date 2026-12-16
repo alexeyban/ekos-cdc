@@ -82,6 +82,37 @@ pub struct Event {
     pub run_id: String,
 }
 
+/// The source position as bronze records it (`_ekos_source_lsn`, the commit order and the transaction),
+/// per connector (EKOS RFC 0305 §11, finding 5):
+/// - Oracle: the commit SCN and `txId`; a snapshot row, the snapshot SCN.
+/// - SQL Server: the commit LSN, which is also the transaction (one commit LSN per transaction); a
+///   snapshot row, the snapshot's LSN. The LSN's 10 bytes order as a number.
+fn position(topic: &str, src: &Json, snapshot: bool) -> Result<(String, u128, String)> {
+    let text = |k: &str| match &src[k] {
+        Json::String(x) => x.clone(),
+        Json::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    if src["connector"] == "sqlserver" {
+        let c = text("commit_lsn");
+        if snapshot {
+            return Ok((c, 0, String::new()));
+        }
+        let hex: String = c.chars().filter(|x| *x != ':').collect();
+        let commit = u128::from_str_radix(&hex, 16)
+            .map_err(|_| anyhow!("{topic}: commit_lsn `{c}` is not an LSN"))?;
+        return Ok((c.clone(), commit, c));
+    }
+    if snapshot {
+        return Ok((text("scn"), 0, String::new()));
+    }
+    let c = text("commit_scn");
+    let commit: u128 = c
+        .parse()
+        .map_err(|_| anyhow!("{topic}: commit_scn `{c}` is not a number"))?;
+    Ok((c, commit, text("txId")))
+}
+
 impl Event {
     /// `None` for what bronze does not hold: tombstones, truncates, schema changes, messages.
     pub fn parse(r: &OutRecord) -> Result<Option<Event>> {
@@ -129,15 +160,7 @@ impl Event {
         };
         let marker = text("snapshot");
         let incremental = marker == "incremental";
-        let (lsn, commit, tx) = if op == "load" && !incremental {
-            (text("scn"), 0, String::new())
-        } else {
-            let c = text("commit_scn");
-            let commit: u128 = c
-                .parse()
-                .map_err(|_| anyhow!("{}: commit_scn `{c}` is not a number", r.topic))?;
-            (c, commit, text("txId"))
-        };
+        let (lsn, commit, tx) = position(&r.topic, src, op == "load" && !incremental)?;
         let run_id = r
             .headers
             .iter()
@@ -222,6 +245,33 @@ mod tests {
         assert_eq!(
             (i.op, i.incremental, i.commit, i.tx.as_str(), i.lsn.as_str()),
             ("load", true, 130, "ff", "130")
+        );
+    }
+
+    #[test]
+    fn sql_server_positions_are_commit_lsns() {
+        let src = json!({"connector": "sqlserver", "schema": "APP", "table": "T", "snapshot": "false",
+            "change_lsn": "0000002b:00000900:000c", "commit_lsn": "0000002b:00000900:0010", "event_serial_no": 2});
+        let e = Event::parse(&record("u", Json::Null, json!({"ID": 1}), src))
+            .unwrap()
+            .unwrap();
+        assert_eq!(e.lsn, "0000002b:00000900:0010");
+        assert_eq!(e.tx, "0000002b:00000900:0010");
+        assert_eq!(e.commit, 0x0000_002b_0000_0900_0010_u128);
+        let later = json!({"connector": "sqlserver", "schema": "APP", "table": "T", "snapshot": "false",
+            "commit_lsn": "0000002b:00000908:0004"});
+        let l = Event::parse(&record("c", Json::Null, json!({"ID": 2}), later))
+            .unwrap()
+            .unwrap();
+        assert!(l.commit > e.commit);
+        let snap = json!({"connector": "sqlserver", "schema": "APP", "table": "T", "snapshot": "first",
+            "commit_lsn": "0000002b:00000530:0001"});
+        let r = Event::parse(&record("r", Json::Null, json!({"ID": 3}), snap))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (r.op, r.lsn.as_str(), r.commit),
+            ("load", "0000002b:00000530:0001", 0)
         );
     }
 

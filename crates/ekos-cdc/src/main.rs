@@ -113,8 +113,43 @@ fn load(path: &Path) -> Result<Config> {
     Config::load(path)
 }
 
+/// Which connector a configuration asks for (`connector.class`, Debezium's names).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Oracle,
+    SqlServer,
+}
+
+fn source_of(c: &Config) -> Result<Source> {
+    let class = c.str_or(
+        "connector.class",
+        "io.debezium.connector.oracle.OracleConnector",
+    )?;
+    if class.ends_with("OracleConnector") {
+        Ok(Source::Oracle)
+    } else if class.ends_with("SqlServerConnector") {
+        Ok(Source::SqlServer)
+    } else {
+        bail!("connector.class `{class}`: this build has the Oracle and SQL Server connectors")
+    }
+}
+
+fn classify_for(s: Source) -> fn(&str) -> Option<KeyClass> {
+    match s {
+        Source::Oracle => cdc_connector_oracle::classify,
+        Source::SqlServer => cdc_connector_sqlserver::classify,
+    }
+}
+
+fn block_on<T>(f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(f)
+}
+
 fn check_keys(c: &Config, allow: bool) -> Result<()> {
-    let r = c.check(cdc_connector_oracle::classify);
+    let r = c.check(classify_for(source_of(c)?));
     for k in &r.not_applicable {
         tracing::warn!(key = %k, "accepted, has no effect in ekos-cdc");
     }
@@ -138,13 +173,6 @@ fn check_keys(c: &Config, allow: bool) -> Result<()> {
         } else {
             bail!("{msg}. Fix the configuration or pass --allow-unsupported");
         }
-    }
-    let class = c.str_or(
-        "connector.class",
-        "io.debezium.connector.oracle.OracleConnector",
-    )?;
-    if !class.ends_with("OracleConnector") {
-        bail!("connector.class `{class}`: this build has the Oracle connector only");
     }
     Ok(())
 }
@@ -173,9 +201,19 @@ fn main() -> Result<()> {
         Cmd::Validate { config } => validate(&config),
         Cmd::Preflight { config, json } => {
             let c = load(&config)?;
-            let cfg = cdc_connector_oracle::OracleConfig::from_config(&c)?;
             let filters = cdc_core::filters::Filters::from_config(&c)?;
-            let checks = preflight::run(&cfg, &filters)?;
+            let checks = match source_of(&c)? {
+                Source::Oracle => {
+                    let cfg = cdc_connector_oracle::OracleConfig::from_config(&c)?;
+                    preflight::run(&cfg, &filters)?
+                }
+                Source::SqlServer => {
+                    let cfg = cdc_connector_sqlserver::SqlServerConfig::from_config(&c)?;
+                    preflight::from_sqlserver(block_on(cdc_connector_sqlserver::preflight::run(
+                        &cfg, &filters,
+                    ))?)
+                }
+            };
             if json {
                 println!("{}", preflight::to_json(&checks));
                 if !preflight::passed(&checks) {
@@ -203,6 +241,11 @@ fn main() -> Result<()> {
                     println!("offset removed: {}", path.display());
                 }
                 OffsetAction::Set { scn } => {
+                    if source_of(&c)? != Source::Oracle {
+                        bail!(
+                            "offsets set --scn is for Oracle; for SQL Server use `offsets reset` or `import`"
+                        );
+                    }
                     let mut o = store.load()?.unwrap_or_else(
                         || serde_json::json!({"snapshot_completed": true, "snapshot_scn": "0"}),
                     );
@@ -232,8 +275,30 @@ fn main() -> Result<()> {
                     .or(a.first())
                     .map(|e| e["offset"].clone())
                     .context("no offset entry in the file")?,
-                None => entries,
+                None => entries.clone(),
             };
+            if source_of(&c)? == Source::SqlServer {
+                let list = entries.as_array().cloned().context(
+                    "a SQL Server import needs Connect's offset entries (partition + offset)",
+                )?;
+                let stored = cdc_connector_sqlserver::offset::from_debezium(&list, &prefix)?;
+                let hpath = history_path(&c)?;
+                if hpath.exists() {
+                    bail!("{} exists; move it away first", hpath.display());
+                }
+                let cfg = cdc_connector_sqlserver::SqlServerConfig::from_config(&c)?;
+                let n = block_on(cdc_connector_sqlserver::seed_history(
+                    &cfg,
+                    &stored,
+                    Box::new(FileSchemaHistory::new(&hpath)),
+                ))?;
+                FileOffsetStore::new(offset_path(&c)?, &prefix).store(&stored)?;
+                println!("imported offset: {}", serde_json::to_string(&stored)?);
+                println!(
+                    "schema history: {n} tables from the current catalog, valid from each database's commit LSN"
+                );
+                return Ok(());
+            }
             if offset.get("scn").is_none() {
                 bail!("not a Debezium Oracle offset (no `scn`)");
             }
@@ -272,6 +337,11 @@ fn main() -> Result<()> {
         }
         Cmd::Signal { config, tables } => {
             let c = load(&config)?;
+            if source_of(&c)? != Source::Oracle {
+                bail!(
+                    "incremental snapshots are not in the SQL Server connector yet (RFC 0305 §2)"
+                );
+            }
             let cfg = cdc_connector_oracle::OracleConfig::from_config(&c)?;
             let Some(sig) = cfg.signal_collection.clone() else {
                 bail!("signal.data.collection is not set in {}", config.display());
@@ -310,13 +380,64 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Keys => {
+            println!("# Oracle (io.debezium.connector.oracle.OracleConnector)");
             for (k, class) in known_keys() {
+                println!("{k:60} {class:?}");
+            }
+            println!("\n# SQL Server (io.debezium.connector.sqlserver.SqlServerConnector)");
+            for k in SQLSERVER_KEYS {
+                let class = cdc_connector_sqlserver::classify(k).unwrap_or(KeyClass::Unsupported);
                 println!("{k:60} {class:?}");
             }
             Ok(())
         }
     }
 }
+
+const SQLSERVER_KEYS: &[&str] = &[
+    "connector.class",
+    "name",
+    "topic.prefix",
+    "database.hostname",
+    "database.port",
+    "database.instance",
+    "database.user",
+    "database.password",
+    "database.names",
+    "database.encrypt",
+    "database.trustServerCertificate",
+    "database.applicationIntent",
+    "table.include.list",
+    "table.exclude.list",
+    "schema.include.list",
+    "schema.exclude.list",
+    "column.include.list",
+    "column.exclude.list",
+    "snapshot.mode",
+    "snapshot.isolation.mode",
+    "snapshot.lock.timeout.ms",
+    "message.key.columns",
+    "decimal.handling.mode",
+    "time.precision.mode",
+    "binary.handling.mode",
+    "tombstones.on.delete",
+    "skipped.operations",
+    "include.schema.changes",
+    "unavailable.value.placeholder",
+    "data.query.mode",
+    "max.iteration.transactions",
+    "streaming.fetch.size",
+    "poll.interval.ms",
+    "offset.flush.interval.ms",
+    "offset.storage.file.filename",
+    "schema.history.internal.file.filename",
+    "schema.history.internal.kafka.bootstrap.servers",
+    "schema.history.internal.kafka.topic",
+    "heartbeat.interval.ms",
+    "signal.data.collection",
+    "incremental.snapshot.chunk.size",
+    "transforms",
+];
 
 fn known_keys() -> Vec<(&'static str, KeyClass)> {
     const KEYS: &[&str] = &[
@@ -390,16 +511,43 @@ fn known_keys() -> Vec<(&'static str, KeyClass)> {
 
 fn validate(config: &Path) -> Result<()> {
     let c = load(config)?;
-    let r = c.check(cdc_connector_oracle::classify);
+    let source = source_of(&c)?;
+    let classify = classify_for(source);
+    let r = c.check(classify);
     for k in c.raw().keys() {
-        let class = cdc_connector_oracle::classify(k);
+        let class = classify(k);
         println!(
             "{:12} {k}",
             class.map(|x| format!("{x:?}")).unwrap_or("Unknown".into())
         );
     }
-    let cfg = cdc_connector_oracle::OracleConfig::from_config(&c)?;
     let filters = cdc_core::filters::Filters::from_config(&c)?;
+    if source == Source::SqlServer {
+        let cfg = cdc_connector_sqlserver::SqlServerConfig::from_config(&c)?;
+        block_on(async {
+            println!("\ncaptured tables:");
+            for db in &cfg.databases {
+                let mut conn = cfg.endpoint.connect(Some(db)).await?;
+                for t in cdc_connector_sqlserver::catalog::read_tables(&mut conn, db).await? {
+                    if filters.table(&t.id.schema, &t.id.table) {
+                        println!(
+                            "  {}.{} ({} columns, key {:?})",
+                            db,
+                            t.id.schema_table(),
+                            t.columns.len(),
+                            t.primary_key
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        if !r.unsupported.is_empty() || !r.unknown.is_empty() {
+            bail!("unsupported: {:?}, unknown: {:?}", r.unsupported, r.unknown);
+        }
+        return Ok(());
+    }
+    let cfg = cdc_connector_oracle::OracleConfig::from_config(&c)?;
     let pdb = cfg.connect_pdb()?;
     let owners = filters.literal_schemas().unwrap_or_default();
     let tables = cdc_connector_oracle::catalog::read_tables(&pdb, &cfg.db, &owners)?;
@@ -466,9 +614,15 @@ fn run(config: &Path, allow_unsupported: bool) -> Result<()> {
         // to 1,024 records of a large one), so the channel holds a 64th as many messages.
         let (tx, rx) = tokio::sync::mpsc::channel((queue / 64).max(8));
         let (cc, m2, s2) = (c.clone(), metrics.clone(), stop.clone());
-        let connector = tokio::task::spawn_blocking(move || {
-            cdc_connector_oracle::run(&cc, offset, history, tx, m2, s2)
-        });
+        // Oracle's driver is synchronous (a blocking thread); tiberius is async (a task).
+        let connector = match source_of(&c)? {
+            Source::Oracle => tokio::task::spawn_blocking(move || {
+                cdc_connector_oracle::run(&cc, offset, history, tx, m2, s2)
+            }),
+            Source::SqlServer => tokio::spawn(async move {
+                cdc_connector_sqlserver::run(&cc, offset, history, tx, m2, s2).await
+            }),
+        };
         let s3 = stop.clone();
         tokio::spawn(async move {
             let term = async {

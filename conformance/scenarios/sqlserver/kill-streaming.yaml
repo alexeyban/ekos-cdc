@@ -1,0 +1,20 @@
+name: kill-streaming
+description: kill -9 of ekos-cdc in the middle of streaming, with a 3,000-row transaction committed while it is down.
+databases: [sqlserver]
+live_only: true
+config: { snapshot.mode: no_data }
+tables: [KS]
+setup:
+  - CREATE TABLE APP.KS (ID int PRIMARY KEY, V varchar(20))
+steps:
+  - session: a
+    sql: ["DECLARE @i int = 1; WHILE @i <= 3000 BEGIN INSERT INTO KS VALUES (@i, 'first'); SET @i += 1; END", COMMIT]
+  - fault:
+      kill: sut
+      restart_after_ms: 3000
+      while_down:
+        - session: a
+          sql: ["DECLARE @i int = 3001; WHILE @i <= 6000 BEGIN INSERT INTO KS VALUES (@i, 'down'); SET @i += 1; END", COMMIT]
+  - session: a
+    sql: ["UPDATE KS SET V = 'after' WHERE ID <= 10", COMMIT]
+expect: { events: 6010 }

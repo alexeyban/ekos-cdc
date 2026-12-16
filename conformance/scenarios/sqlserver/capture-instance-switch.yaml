@@ -1,0 +1,21 @@
+name: capture-instance-switch
+description: Add a column, create a second capture instance, write, drop the first instance; old-shape events before the switch, new-shape after.
+databases: [sqlserver]
+config: { snapshot.mode: no_data }
+tables: [CIS]
+setup:
+  - CREATE TABLE APP.CIS (ID int PRIMARY KEY, A varchar(10))
+steps:
+  - session: a
+    sql: ["INSERT INTO CIS VALUES (1, 'before')", COMMIT]
+  - admin: ALTER TABLE APP.CIS ADD B int NULL
+  - session: a
+    sql: ["INSERT INTO CIS VALUES (2, 'gap', 20)", COMMIT]
+  - admin: "EXEC sys.sp_cdc_enable_table @source_schema = N'APP', @source_name = N'CIS', @role_name = NULL, @capture_instance = N'APP_CIS_v2'"
+  - session: a
+    sql: ["INSERT INTO CIS VALUES (3, 'after', 30)", "UPDATE CIS SET B = 10 WHERE ID = 1", COMMIT]
+  - sleep_ms: 12000
+  - admin: "EXEC sys.sp_cdc_disable_table @source_schema = N'APP', @source_name = N'CIS', @capture_instance = N'APP_CIS'"
+  - session: a
+    sql: ["INSERT INTO CIS VALUES (4, 'only v2', 40)", COMMIT]
+expect: { events: 5 }

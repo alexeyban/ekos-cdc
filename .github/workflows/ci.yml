@@ -25,3 +25,30 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  # EKOS RFC 0305: the SQL Server connector against Debezium 3.7.1's committed recordings (golden mode).
+  # SQL Server 2022 and Kafka run in Docker; no native client is needed, so the whole connector runs here.
+  # Live mode (Debezium itself beside ekos-cdc) is the release gate on a machine with Docker.
+  sqlserver-golden:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Start SQL Server and Kafka
+        run: docker compose -f conformance/compose/sqlserver.yaml up -d sqlserver kafka
+      - run: cargo build -p ekos-cdc -p cdc-conformance
+      - name: Prepare SQL Server
+        run: conformance/scripts/prepare-sqlserver.sh
+      - name: Golden conformance
+        run: >-
+          target/debug/cdc-conf run conformance/scenarios/shared conformance/scenarios/sqlserver
+          --database sqlserver --mode golden --sut-bin target/debug/ekos-cdc
+      - name: Keep the run directories
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sqlserver-golden-runs
+          path: conformance/runs/
+          retention-days: 7

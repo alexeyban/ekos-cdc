@@ -1,0 +1,12 @@
+name: column-subset
+description: A capture instance with a captured column list (a column left out), a computed column and a sparse column.
+databases: [sqlserver]
+tables: [SUB]
+setup:
+  - CREATE TABLE APP.SUB (ID int PRIMARY KEY, A varchar(10), SECRET varchar(10), TOTAL AS (ID * 10), SP int SPARSE NULL)
+  - INSERT INTO APP.SUB (ID, A, SECRET, SP) VALUES (1, 'seed', 'hidden', NULL)
+  - "EXEC sys.sp_cdc_enable_table @source_schema = N'APP', @source_name = N'SUB', @role_name = NULL, @captured_column_list = N'ID, A, TOTAL, SP'"
+steps:
+  - session: a
+    sql: ["INSERT INTO SUB (ID, A, SECRET, SP) VALUES (2, 'two', 'hidden', 7)", "UPDATE SUB SET A = 'one' WHERE ID = 1", COMMIT]
+expect: { events: 3 }
