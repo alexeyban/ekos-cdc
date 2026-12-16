@@ -6,6 +6,7 @@
 pub mod catalog;
 pub mod ddl;
 pub mod history;
+pub mod incremental;
 pub mod keys;
 pub mod miner;
 pub mod rawval;
@@ -72,6 +73,14 @@ pub struct OracleConfig {
     pub store_only_captured: bool,
     /// `table.include.list` entries, in order (the snapshot's table order).
     pub include_list: Vec<String>,
+    /// `ekos.offset.mid.transaction`: store an offset inside a large transaction (between chunks of
+    /// 1,024 events). Off for the Iceberg sink, whose replay check counts a transaction's events
+    /// from its first (RFC 0303 §5).
+    pub offset_mid_transaction: bool,
+    /// `signal.data.collection` (RFC 0304): the signal table, `DB.SCHEMA.TABLE`.
+    pub signal_collection: Option<String>,
+    /// `incremental.snapshot.chunk.size`: rows per incremental snapshot chunk (Debezium: 1024).
+    pub incremental_chunk: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,6 +214,12 @@ impl OracleConfig {
                 false,
             )?,
             include_list: c.list("table.include.list")?,
+            offset_mid_transaction: c.bool_or(
+                "ekos.offset.mid.transaction",
+                c.str_or("ekos.sink.type", "stdout")? != "iceberg",
+            )?,
+            signal_collection: c.get("signal.data.collection")?.filter(|s| !s.is_empty()),
+            incremental_chunk: c.u64_or("incremental.snapshot.chunk.size", 1024)?.max(1),
         })
     }
 
@@ -351,6 +366,9 @@ pub fn classify(key: &str) -> Option<KeyClass> {
         "key.converter.schemas.enable",
         "value.converter.schemas.enable",
         "schema.history.internal.store.only.captured.tables.ddl",
+        "signal.data.collection",
+        "incremental.snapshot.chunk.size",
+        "signal.enabled.channels",
     ];
     const MAPPED: &[&str] = &[
         "connector.class",
@@ -385,7 +403,6 @@ pub fn classify(key: &str) -> Option<KeyClass> {
         "snapshot.locking.mode",
         "provide.transaction.metadata",
         "database.query.timeout.ms",
-        "signal.data.collection",
         "notification.enabled.channels",
         "retriable.restart.connector.wait.ms",
     ];

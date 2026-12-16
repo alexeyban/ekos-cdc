@@ -18,9 +18,10 @@ Debezium's own. The first connector reads Oracle through LogMiner.
 | | |
 | --- | --- |
 | Oracle on LogMiner | v0.1: snapshot and streaming, CDB/PDB, 19c+ (tested on Oracle Database Free 23.26) |
-| Conformance | 16 of 16 scenarios identical to Debezium 3.7.1, event by event, no accepted differences: [COMPATIBILITY.md](COMPATIBILITY.md) |
+| Conformance | 17 of 17 scenarios identical to Debezium 3.7.1, event by event, no accepted differences, incremental snapshots included: [COMPATIBILITY.md](COMPATIBILITY.md) |
 | Performance | one run each, same host and load (100,000 transactions): all events in Kafka 13.2 s vs Debezium's 17.4 s; peak memory 178 MiB vs 952 MiB for the Kafka Connect container ([details](COMPATIBILITY.md#performance)) |
-| Not yet | RAC (modelled, not tested), `lob.enabled=true`, incremental snapshots and the signal table, Avro / schema registry, transaction metadata topic, SQL Server / MySQL / PostgreSQL connectors |
+| Sinks | stdout, file, Kafka, HTTP, and Iceberg (ekos-lakehouse bronze, idempotent by position: [configuration](docs/configuration.md#the-iceberg-sink-ekossinktypeiceberg)) |
+| Not yet | RAC (modelled, not tested), `lob.enabled=true`, Avro / schema registry, transaction metadata topic, SQL Server / MySQL / PostgreSQL connectors |
 
 ## Quick start
 

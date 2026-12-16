@@ -63,6 +63,8 @@ pub struct Position {
     pub tx: Option<(String, u64)>,
     pub snapshot_scn: u64,
     pub snapshot_completed: bool,
+    /// A running incremental snapshot (RFC 0304), stored as `ekos_incremental`.
+    pub incremental: Option<crate::incremental::Incremental>,
 }
 
 impl Position {
@@ -72,14 +74,18 @@ impl Position {
             .iter()
             .map(|(t, (s, x))| format!("{s}:{t}:{x}"))
             .collect();
-        json!({
+        let mut j = json!({
             "scn": self.resume_scn.to_string(),
             "commit_scn": if commit.is_empty() { Json::Null } else { json!(commit.join(",")) },
             "txId": self.tx.as_ref().map(|t| t.0.to_lowercase()),
             "txSeq": self.tx.as_ref().map(|t| t.1),
             "snapshot_scn": self.snapshot_scn.to_string(),
             "snapshot_completed": self.snapshot_completed,
-        })
+        });
+        if let Some(i) = &self.incremental {
+            j["ekos_incremental"] = serde_json::to_value(i).unwrap_or(Json::Null);
+        }
+        j
     }
 
     pub fn from_json(o: &Json) -> Result<Position> {
@@ -110,6 +116,9 @@ impl Position {
         }
         if let (Some(x), Some(n)) = (o["txId"].as_str(), o["txSeq"].as_u64()) {
             p.tx = Some((x.to_uppercase(), n));
+        }
+        if let Some(i) = o.get("ekos_incremental").filter(|v| !v.is_null()) {
+            p.incremental = Some(serde_json::from_value(i.clone())?);
         }
         Ok(p)
     }
@@ -148,9 +157,24 @@ pub struct State {
     last_commit_any: Option<(u64, String)>,
     ddl_metadata_ok: bool,
     warned_unsupported: bool,
+    /// The incremental snapshot's chunk between its watermarks (RFC 0304).
+    pub(crate) window: Option<crate::incremental::Window>,
+    /// Signal-table rows of the transaction being emitted: (id, type, data, source block).
+    pub(crate) signals: Vec<(String, String, String, Json)>,
+    /// `signal.data.collection` as (schema, table), upper case.
+    pub(crate) signal_table: Option<(String, String)>,
 }
 
 const CHUNK: usize = 1024;
+
+/// `signal.data.collection` (`DB.SCHEMA.TABLE`, as Debezium names it) → (schema, table).
+fn signal_table_of(name: &Option<String>) -> Option<(String, String)> {
+    let parts: Vec<&str> = name.as_deref()?.split('.').collect();
+    match parts.as_slice() {
+        [.., schema, table] => Some((schema.to_uppercase(), table.to_uppercase())),
+        _ => None,
+    }
+}
 
 impl State {
     pub fn new(
@@ -175,6 +199,7 @@ impl State {
         };
         let builder = crate::envelope_builder(&cfg);
         let buffer = TxBuffer::new(cfg.buffer_memory, cfg.spill_dir.clone(), cfg.spill_limit);
+        let cfg_signal = cfg.signal_collection.clone();
         Ok(State {
             history: History::load(store)?,
             cfg,
@@ -192,6 +217,9 @@ impl State {
             last_commit_any: None,
             ddl_metadata_ok: true,
             warned_unsupported: false,
+            window: None,
+            signals: vec![],
+            signal_table: signal_table_of(&cfg_signal),
         })
     }
 
@@ -360,13 +388,20 @@ impl State {
                 }
                 self.pos = p;
                 tracing::info!(scn = self.pos.resume_scn, "resuming");
+                self.adopt_new_tables()?;
             }
-            _ => {
+            other => {
+                // An interrupted snapshot left its SCN: snapshot again at it (RFC 0303 §5).
+                let reuse = other
+                    .filter(|p| p.snapshot_scn > 0)
+                    .map(|p| (p.snapshot_scn, p.resume_scn));
                 match mode {
                     crate::SnapshotMode::Initial
                     | crate::SnapshotMode::InitialOnly
-                    | crate::SnapshotMode::WhenNeeded => crate::snapshot::run(self, true)?,
-                    crate::SnapshotMode::NoData => crate::snapshot::run(self, false)?,
+                    | crate::SnapshotMode::WhenNeeded => {
+                        crate::snapshot::run_at(self, true, reuse)?
+                    }
+                    crate::SnapshotMode::NoData => crate::snapshot::run_at(self, false, reuse)?,
                     crate::SnapshotMode::Never => {
                         let scn = miner::current_scn(self.mine())?;
                         if self.history.is_empty() {
@@ -394,6 +429,7 @@ impl State {
 
     fn stream(&mut self) -> Result<()> {
         self.metrics.streaming.store(true, Ordering::Relaxed);
+        tracing::info!(scn = self.pos.resume_scn, "streaming");
         let q = miner::Query {
             pdb: self.cfg.pdb.clone(),
             owners: Some(self.owners.clone()).filter(|o| !o.is_empty()),
@@ -450,6 +486,7 @@ impl State {
             }
             failures = 0;
             self.on_window_end(hi)?;
+            self.incremental_tick()?;
             self.metrics
                 .mining_window_ms
                 .store(t0.elapsed().as_millis() as u64, Ordering::Relaxed);
@@ -480,6 +517,28 @@ impl State {
             }
             if caught_up {
                 std::thread::sleep(Duration::from_millis(sleep_ms));
+            }
+        }
+        Ok(())
+    }
+
+    /// Tables added to the include lists since the snapshot have no schema history: record their
+    /// current definition at the resume position, so their changes stream from now on. Their
+    /// existing rows need an incremental snapshot (RFC 0304), which the log says.
+    fn adopt_new_tables(&mut self) -> Result<()> {
+        let known = self.history.known_tables();
+        for t in catalog::read_tables(&self.pdb, &self.cfg.db, &self.owners)? {
+            if self.filters.table(&t.id.schema, &t.id.table) && !known.contains(&t.id) {
+                tracing::warn!(
+                    table = %t.id,
+                    "captured since the snapshot: streamed from here on; its existing rows need an incremental snapshot"
+                );
+                self.history.record(
+                    self.pos.resume_scn,
+                    &t.id,
+                    Some(&t),
+                    "captured after the snapshot",
+                )?;
             }
         }
         Ok(())
@@ -659,10 +718,14 @@ impl State {
             src.insert("commit_scn".into(), last_scn);
             src.insert("rs_id".into(), json!(r.rs_id));
             src.insert("redo_thread".into(), json!(r.thread));
-            src.insert(
-                "user_name".into(),
-                json!(r.username.clone().filter(|u| u != "UNKNOWN")),
-            );
+            // LogMiner sometimes leaves a window's rows without the user (UNKNOWN): the DDL's own
+            // transaction start row may carry it (seen 1 run in 4 on ddl-add-column).
+            let user = r
+                .username
+                .clone()
+                .filter(|u| u != "UNKNOWN")
+                .or_else(|| self.buffer.meta_mut(&r.xid).and_then(|m| m.user.clone()));
+            src.insert("user_name".into(), json!(user));
             src.insert("txSeq".into(), json!(1));
             let rec = schema_change::record(
                 schema_change::Event {
@@ -742,10 +805,8 @@ impl State {
             if chunk.len() >= CHUNK {
                 self.pos.tx = Some((r.xid.clone(), seq));
                 let records = std::mem::take(&mut chunk);
-                self.send(SourceMsg::Records {
-                    records,
-                    offset: Some(self.pos.to_json()),
-                })?;
+                let offset = self.cfg.offset_mid_transaction.then(|| self.pos.to_json());
+                self.send(SourceMsg::Records { records, offset })?;
             }
             Ok(())
         });
@@ -769,7 +830,8 @@ impl State {
         self.send(SourceMsg::Records {
             records: chunk,
             offset: Some(self.pos.to_json()),
-        })
+        })?;
+        self.process_signals()
     }
 
     fn convert(
@@ -870,6 +932,7 @@ impl State {
             after,
             source: Json::Object(src),
         };
+        self.observe_for_incremental(&compiled, &ch);
         let prepared = compiled
             .prepared
             .get_or_init(|| self.builder.prepare(&compiled.def));
@@ -955,6 +1018,18 @@ mod tests {
         assert!(q.emitted(1, 120, "0400070053020000"));
         assert!(q.emitted(1, 119, "X"));
         assert!(q.emitted(1, 40, "X")); // in the snapshot
+        // RFC 0304: a running incremental snapshot survives a restart.
+        let mut r = q.clone();
+        r.incremental = Some(crate::incremental::Incremental {
+            correlation: "sig-1".into(),
+            tables: vec!["FREEPDB1.APP.T".into()],
+            last_key: Some(vec!["200".into()]),
+            max_key: Some(vec!["350".into()]),
+        });
+        let j2 = r.to_json();
+        assert_eq!(j2["ekos_incremental"]["last_key"], json!(["200"]));
+        assert_eq!(Position::from_json(&j2).unwrap().incremental, r.incremental);
+        assert!(q.to_json().get("ekos_incremental").is_none());
         assert!(!q.emitted(1, 120, "OTHER"));
         assert!(!q.emitted(1, 121, "X"));
         assert!(!q.emitted(2, 100, "X"));

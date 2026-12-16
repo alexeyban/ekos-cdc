@@ -65,6 +65,37 @@ fn replace_prefix(v: &mut Json, prefix: &str) {
     }
 }
 
+/// Source fields an incremental-snapshot row copies from its tool's close watermark.
+const INCREMENTAL_POSITION: &[&str] = &[
+    "ts_ms",
+    "ts_us",
+    "ts_ns",
+    "txId",
+    "scn",
+    "commit_scn",
+    "rs_id",
+    "row_id",
+    "user_name",
+    "redo_thread",
+    "start_scn",
+    "start_ts_ms",
+    "commit_ts_ms",
+    "txSeq",
+];
+
+/// A row a connector wrote to the signal table to bracket an incremental-snapshot chunk.
+pub fn is_window_marker(r: &Rec) -> bool {
+    let p = &r.value["payload"];
+    [&p["after"], &p["before"]].iter().any(|row| {
+        row["TYPE"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("snapshot-window-"))
+    }) || (r.value.is_null()
+        && r.key["payload"]["ID"]
+            .as_str()
+            .is_some_and(|id| id.ends_with("-open") || id.ends_with("-close")))
+}
+
 pub fn is_snapshot(r: &Rec) -> bool {
     let s = &r.value["payload"]["source"]["snapshot"];
     matches!(
@@ -136,6 +167,9 @@ pub fn normalise(
     recs.iter()
         // The sentinel table carries the harness's own readiness and quiesce markers.
         .filter(|r| !r.topic.ends_with(".CONF_SENTINEL"))
+        // RFC 0304: each tool writes its own incremental-snapshot watermarks to the signal table
+        // (ids and times of its own), and both tools see both tools' rows.
+        .filter(|r| !is_window_marker(r))
         .map(|r| {
             let snapshot = is_snapshot(r);
             let mut headers = serde_json::Map::new();
@@ -172,6 +206,15 @@ pub fn normalise(
                     for f in ["scn", "ts_ms", "ts_us", "ts_ns", "snapshot"] {
                         if src.contains_key(f) {
                             src.insert(f.into(), json!("<snapshot>"));
+                        }
+                    }
+                }
+                // RFC 0304: an incremental-snapshot row carries the position of its tool's own
+                // close watermark (the transaction that wrote it, its user, its row).
+                if src.get("snapshot") == Some(&json!("incremental")) {
+                    for f in INCREMENTAL_POSITION {
+                        if src.contains_key(*f) {
+                            src.insert((*f).into(), json!("<incremental>"));
                         }
                     }
                 }
@@ -350,7 +393,10 @@ pub fn diff(reference: &[Json], sut: &[Json], report: &mut Report) {
     };
     for (topic, (r, s)) in topics {
         report.per_topic.insert(topic.clone(), (r.len(), s.len()));
-        let snap = |d: &&Json| d["value"]["payload"]["source"]["snapshot"] == json!("<snapshot>");
+        let snap = |d: &&Json| {
+            let s = &d["value"]["payload"]["source"]["snapshot"];
+            *s == json!("<snapshot>") || *s == json!("incremental")
+        };
         let (rs, rr): (Vec<&Json>, Vec<&Json>) = r.into_iter().partition(snap);
         let (ss, sr): (Vec<&Json>, Vec<&Json>) = s.into_iter().partition(snap);
         // Snapshot: multiset.

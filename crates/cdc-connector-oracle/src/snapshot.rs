@@ -108,19 +108,78 @@ impl Emitter<'_> {
 }
 
 pub fn run(st: &mut State, with_data: bool) -> Result<()> {
+    run_at(st, with_data, None)
+}
+
+/// Errors that say the database can no longer read a table as of an old SCN.
+const TOO_OLD: [&str; 4] = ["ORA-01555", "ORA-08180", "ORA-08181", "ORA-01466"];
+
+/// Whether every captured table can still be read as of `scn`.
+fn readable_at(st: &State, scn: u64) -> Result<bool> {
+    let owners = st.owners.clone();
+    for t in crate::catalog::read_tables(&st.pdb, &st.cfg.db, &owners)? {
+        if !st.filters.table(&t.id.schema, &t.id.table) {
+            continue;
+        }
+        let sql = format!(
+            "SELECT 1 FROM \"{}\".\"{}\" AS OF SCN {scn} WHERE ROWNUM = 1",
+            t.id.schema, t.id.table
+        );
+        if let Err(e) = st
+            .pdb
+            .query(&sql, &[])
+            .and_then(|mut r| r.next().transpose().map(|_| ()))
+        {
+            let text = e.to_string();
+            if TOO_OLD.iter().any(|c| text.contains(c)) {
+                tracing::warn!(table = %t.id, scn, error = %text, "the interrupted snapshot's SCN is no longer readable");
+                return Ok(false);
+            }
+            return Err(e).with_context(|| format!("snapshot read of {}", t.id));
+        }
+    }
+    Ok(true)
+}
+
+/// Snapshot, at `reuse = (scn, resume)` when an interrupted snapshot left them in the offset and the
+/// database can still read that SCN (RFC 0303 §5), else at a new SCN.
+pub fn run_at(st: &mut State, with_data: bool, reuse: Option<(u64, u64)>) -> Result<()> {
     st.metrics.snapshot_running.store(true, Ordering::Relaxed);
-    let scn = if with_data {
-        stable_scn(st)?
-    } else {
-        miner::current_scn(st.mine())?
+    let reuse = match reuse {
+        Some((scn, resume)) if !with_data || readable_at(st, scn)? => Some((scn, resume)),
+        _ => None,
     };
-    miner::flush(st.mine(), &st.cfg.flush_table)?;
-    let oldest: Option<String> = st
-        .pdb
-        .query_row_as("SELECT TO_CHAR(MIN(start_scn)) FROM v$transaction", &[])?;
-    let oldest: Option<u64> = oldest.map(|s| s.parse()).transpose()?;
-    let resume = oldest.map(|o| o.saturating_sub(1)).unwrap_or(scn).min(scn);
-    tracing::info!(scn, ?oldest, with_data, "snapshot");
+    let (scn, resume) = match reuse {
+        Some(r) => {
+            tracing::info!(scn = r.0, "resuming an interrupted snapshot at its SCN");
+            r
+        }
+        None => {
+            let scn = if with_data {
+                stable_scn(st)?
+            } else {
+                miner::current_scn(st.mine())?
+            };
+            miner::flush(st.mine(), &st.cfg.flush_table)?;
+            let oldest: Option<String> = st
+                .pdb
+                .query_row_as("SELECT TO_CHAR(MIN(start_scn)) FROM v$transaction", &[])?;
+            let oldest: Option<u64> = oldest.map(|s| s.parse()).transpose()?;
+            (
+                scn,
+                oldest.map(|o| o.saturating_sub(1)).unwrap_or(scn).min(scn),
+            )
+        }
+    };
+    tracing::info!(scn, resume, with_data, "snapshot");
+    // Stored before the first row: a restart snapshots again at this SCN.
+    st.pos = Position {
+        resume_scn: resume,
+        snapshot_scn: scn,
+        snapshot_completed: false,
+        ..Default::default()
+    };
+    st.send(st.offset_msg())?;
     let (tables, held_schema_event) = st.capture_schema(scn)?;
     let mut data_rows = 0u64;
     if with_data {

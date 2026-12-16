@@ -51,6 +51,9 @@ enum Cmd {
     Preflight {
         #[arg(long)]
         config: PathBuf,
+        /// Print one JSON document (checks, `ok`, the DBA script) instead of the table.
+        #[arg(long)]
+        json: bool,
     },
     /// Inspect or move the stored position.
     Offsets {
@@ -69,6 +72,15 @@ enum Cmd {
     },
     /// Print how every known Debezium key is treated (the configuration reference).
     Keys,
+    /// Request an incremental snapshot of tables (EKOS RFC 0304): inserts an `execute-snapshot`
+    /// row into `signal.data.collection` as the capture user. The running connector acts on it.
+    Signal {
+        #[arg(long)]
+        config: PathBuf,
+        /// `SCHEMA.TABLE` (or `DB.SCHEMA.TABLE`); repeat it.
+        #[arg(long = "table", required = true)]
+        tables: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -159,12 +171,17 @@ fn main() -> Result<()> {
             allow_unsupported,
         } => run(&config, allow_unsupported),
         Cmd::Validate { config } => validate(&config),
-        Cmd::Preflight { config } => {
+        Cmd::Preflight { config, json } => {
             let c = load(&config)?;
             let cfg = cdc_connector_oracle::OracleConfig::from_config(&c)?;
             let filters = cdc_core::filters::Filters::from_config(&c)?;
             let checks = preflight::run(&cfg, &filters)?;
-            if !preflight::print(&checks) {
+            if json {
+                println!("{}", preflight::to_json(&checks));
+                if !preflight::passed(&checks) {
+                    std::process::exit(2);
+                }
+            } else if !preflight::print(&checks) {
                 std::process::exit(2);
             }
             Ok(())
@@ -251,6 +268,45 @@ fn main() -> Result<()> {
             FileOffsetStore::new(offset_path(&c)?, &prefix).store(&offset)?;
             println!("imported offset: {}", serde_json::to_string(&offset)?);
             println!("schema history: {n} tables from the current catalog, valid from SCN {scn}");
+            Ok(())
+        }
+        Cmd::Signal { config, tables } => {
+            let c = load(&config)?;
+            let cfg = cdc_connector_oracle::OracleConfig::from_config(&c)?;
+            let Some(sig) = cfg.signal_collection.clone() else {
+                bail!("signal.data.collection is not set in {}", config.display());
+            };
+            let parts: Vec<&str> = sig.split('.').collect();
+            let [.., schema, table] = parts.as_slice() else {
+                bail!("signal.data.collection `{sig}` is not DB.SCHEMA.TABLE");
+            };
+            // Debezium names data collections DB.SCHEMA.TABLE, DB being the PDB in a CDB.
+            let db = cfg.pdb.clone().unwrap_or_else(|| cfg.db.clone());
+            let collections: Vec<String> = tables
+                .iter()
+                .map(|t| {
+                    if t.matches('.').count() >= 2 {
+                        t.clone()
+                    } else {
+                        format!("{db}.{t}")
+                    }
+                })
+                .collect();
+            let id = format!("ekos-cdc-{}", std::process::id())
+                + &format!("-{}", cdc_core::envelope::now().0);
+            let data = serde_json::json!({"data-collections": collections, "type": "incremental"})
+                .to_string();
+            let pdb = cfg.connect_pdb()?;
+            pdb.execute(
+                &format!(
+                    "INSERT INTO \"{}\".\"{}\" (ID, TYPE, DATA) VALUES (:1, 'execute-snapshot', :2)",
+                    schema.to_uppercase(),
+                    table.to_uppercase()
+                ),
+                &[&id, &data],
+            )?;
+            pdb.commit()?;
+            println!("{id}: execute-snapshot {data}");
             Ok(())
         }
         Cmd::Keys => {
@@ -377,14 +433,25 @@ fn run(config: &Path, allow_unsupported: bool) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+    let sink_type = c.str_or("ekos.sink.type", "stdout")?;
+    // Every offset store commits the Iceberg sink's buffered rows (RFC 0303 §5): ten seconds keeps
+    // commits few and bronze fresh.
+    let flush_default = if sink_type == "iceberg" { 10_000 } else { 1000 };
     let pcfg = PipelineConfig {
         max_batch_size: c.u64_or("max.batch.size", 2048)? as usize,
         poll_interval: Duration::from_millis(c.u64_or("poll.interval.ms", 500)?),
-        offset_flush_interval: Duration::from_millis(c.u64_or("offset.flush.interval.ms", 1000)?),
+        offset_flush_interval: Duration::from_millis(
+            c.u64_or("offset.flush.interval.ms", flush_default)?,
+        ),
+        progress_file: c.get("ekos.progress.file")?.map(std::path::PathBuf::from),
     };
     let queue = c.u64_or("max.queue.size", 8192)? as usize;
     rt.block_on(async {
-        let mut sink = cdc_sinks::from_config(&c)?;
+        let mut sink: Box<dyn cdc_sinks::Sink> = if sink_type == "iceberg" {
+            Box::new(cdc_sink_iceberg::IcebergSink::connect(&c).await?)
+        } else {
+            cdc_sinks::from_config(&c)?
+        };
         tracing::info!(sink = sink.name(), prefix = %prefix, offset = offset.is_some(), "starting");
         if let Some(addr) = c.get("ekos.metrics.listen")? {
             let m = metrics.clone();

@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Iceberg sink (`ekos.sink.type=iceberg`, EKOS RFC 0303). It appends to ekos-lakehouse bronze tables
+  through an Iceberg REST catalog, is idempotent by position (the table property `ekos-cdc.progress`,
+  committed with the data), and loads a table's snapshot in one commit. Columns can be added, ignored
+  or stopped on.
+- Incremental snapshots through the signal table (`signal.data.collection`,
+  `incremental.snapshot.chunk.size`; `execute-snapshot` and `stop-snapshot`, EKOS RFC 0304). They follow
+  Debezium's watermark windows and its event shape, are compared with Debezium in the new
+  `incremental-snapshot` scenario, and resume after a restart (`ekos_incremental` in the offset).
+  `preflight` checks the `INSERT` grant on the signal table.
+- An interrupted snapshot restarts at its own SCN when the database can still read it.
+- `ekos.progress.file`: progress lines for a supervisor (counts and positions only).
+- `preflight --json`.
+- `${env:…}` and `${file:…}` placeholders are resolved inside a longer value too.
+- A schema-change event takes `user_name` from its transaction when LogMiner left the DDL row without
+  one (intermittent on `ddl-add-column`).
+
 ## 0.1.0 — 2026-12-15
 
 First release: the Oracle connector on LogMiner (EKOS RFC 0300–0302).

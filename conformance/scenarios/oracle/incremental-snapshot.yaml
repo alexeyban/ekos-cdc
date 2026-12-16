@@ -1,0 +1,30 @@
+name: incremental-snapshot
+description: >
+  An incremental snapshot (RFC 0304) requested through the signal table while streaming: 350 rows in
+  chunks of 100, after an update, a delete and an insert were streamed. The changes are committed before
+  the signal: a change that lands inside a window falls at a different point in each tool's chunking (each
+  tool reads its own chunks at its own times), so comparing it would compare timing, not behaviour; the
+  window rule is unit-tested.
+databases: [oracle]
+config:
+  snapshot.mode: no_data
+  signal.data.collection: FREEPDB1.APP.DBZ_SIGNAL
+  incremental.snapshot.chunk.size: "100"
+tables: [ISNAP, DBZ_SIGNAL]
+setup:
+  - CREATE TABLE isnap (id NUMBER(10) PRIMARY KEY, label VARCHAR2(40), amount NUMBER(10,2))
+  - INSERT INTO isnap SELECT level, 'row ' || level, level / 4 FROM dual CONNECT BY level <= 350
+  - CREATE TABLE dbz_signal (id VARCHAR2(42) PRIMARY KEY, type VARCHAR2(32) NOT NULL, data VARCHAR2(2048))
+  - GRANT SELECT, INSERT, DELETE ON dbz_signal TO c##dbzuser
+  - GRANT SELECT, INSERT, DELETE ON dbz_signal TO c##ekoscdc
+steps:
+  - session: b
+    sql: ["UPDATE isnap SET label = 'changed before' WHERE id = 150", COMMIT]
+  - session: b
+    sql: ["DELETE FROM isnap WHERE id = 260", COMMIT]
+  - session: b
+    sql: ["INSERT INTO isnap VALUES (351, 'inserted before', 1)", COMMIT]
+  - sleep_ms: 5000
+  - session: a
+    sql: ["INSERT INTO dbz_signal (id, type, data) VALUES ('isnap-1', 'execute-snapshot', '{\"data-collections\": [\"FREEPDB1.APP.ISNAP\"], \"type\": \"incremental\"}')", COMMIT]
+  - sleep_ms: 25000

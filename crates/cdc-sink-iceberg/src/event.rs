@@ -1,0 +1,248 @@
+//! A Debezium record as the sink needs it (RFC 0303 §3). Pure.
+
+use crate::convert::SrcType;
+use anyhow::{Result, anyhow, bail};
+use cdc_core::envelope::OutRecord;
+use serde_json::Value as Json;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub lower: String,
+    pub ty: SrcType,
+    pub schema: Json,
+}
+
+/// The columns of a table's `before`/`after` struct, in the event's order.
+#[derive(Debug, Clone)]
+pub struct Fields {
+    pub list: Vec<Field>,
+    pub index: HashMap<String, usize>,
+    /// Names and types, to tell one version of the struct from another cheaply.
+    pub fingerprint: String,
+}
+
+impl Fields {
+    pub fn of(row_schema: &Json) -> Result<Fields> {
+        let arr = row_schema["fields"]
+            .as_array()
+            .ok_or_else(|| anyhow!("the row schema has no fields"))?;
+        let mut list = Vec::with_capacity(arr.len());
+        let mut fingerprint = String::new();
+        for f in arr {
+            let name = f["field"]
+                .as_str()
+                .ok_or_else(|| anyhow!("a field without a name"))?;
+            fingerprint.push_str(name);
+            fingerprint.push(':');
+            fingerprint.push_str(f["type"].as_str().unwrap_or(""));
+            fingerprint.push(':');
+            fingerprint.push_str(f["name"].as_str().unwrap_or(""));
+            fingerprint.push(':');
+            if let Some(p) = f.get("parameters") {
+                fingerprint.push_str(&p.to_string());
+            }
+            fingerprint.push(';');
+            list.push(Field {
+                lower: name.to_lowercase(),
+                ty: SrcType::of(f),
+                schema: f.clone(),
+            });
+        }
+        let index = list
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.lower.clone(), i))
+            .collect();
+        Ok(Fields {
+            list,
+            index,
+            fingerprint,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Event {
+    pub schema: String,
+    pub table: String,
+    /// `load`, `upsert` or `delete`.
+    pub op: &'static str,
+    pub fields: Fields,
+    pub values: Vec<Json>,
+    /// `_ekos_source_lsn`: the commit SCN, or the snapshot SCN for `load`.
+    pub lsn: String,
+    pub commit: u128,
+    pub tx: String,
+    /// The last snapshot row of its table.
+    pub table_end: bool,
+    /// An incremental-snapshot row (RFC 0304): `load`, at its close watermark's commit position,
+    /// so it is written as a streamed change is.
+    pub incremental: bool,
+    pub run_id: String,
+}
+
+impl Event {
+    /// `None` for what bronze does not hold: tombstones, truncates, schema changes, messages.
+    pub fn parse(r: &OutRecord) -> Result<Option<Event>> {
+        let Some(v) = &r.value else {
+            return Ok(None);
+        };
+        let (schema, payload) = match (v.get("schema"), v.get("payload")) {
+            (Some(s), Some(p)) => (s, p),
+            _ => bail!(
+                "an event without its schema: the iceberg sink needs value.converter.schemas.enable=true"
+            ),
+        };
+        let op = match payload["op"].as_str() {
+            Some("r") => "load",
+            Some("c") | Some("u") => "upsert",
+            Some("d") => "delete",
+            _ => return Ok(None),
+        };
+        let src = &payload["source"];
+        let (Some(s), Some(t)) = (src["schema"].as_str(), src["table"].as_str()) else {
+            return Ok(None);
+        };
+        let side = if op == "delete" { "before" } else { "after" };
+        let row_schema = schema["fields"]
+            .as_array()
+            .and_then(|fs| fs.iter().find(|f| f["field"] == side))
+            .ok_or_else(|| anyhow!("{}: no `{side}` in the event schema", r.topic))?;
+        let fields = Fields::of(row_schema)?;
+        let row = &payload[side];
+        if !row.is_object() {
+            bail!("{}: a `{}` event without `{side}`", r.topic, payload["op"]);
+        }
+        let values = fields
+            .list
+            .iter()
+            .map(|f| {
+                let name = f.schema["field"].as_str().unwrap_or("");
+                row.get(name).cloned().unwrap_or(Json::Null)
+            })
+            .collect();
+        let text = |k: &str| match &src[k] {
+            Json::String(x) => x.clone(),
+            Json::Number(n) => n.to_string(),
+            _ => String::new(),
+        };
+        let marker = text("snapshot");
+        let incremental = marker == "incremental";
+        let (lsn, commit, tx) = if op == "load" && !incremental {
+            (text("scn"), 0, String::new())
+        } else {
+            let c = text("commit_scn");
+            let commit: u128 = c
+                .parse()
+                .map_err(|_| anyhow!("{}: commit_scn `{c}` is not a number", r.topic))?;
+            (c, commit, text("txId"))
+        };
+        let run_id = r
+            .headers
+            .iter()
+            .find(|(k, _)| k == "__debezium.context.runId")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        Ok(Some(Event {
+            schema: s.to_string(),
+            table: t.to_string(),
+            op,
+            fields,
+            values,
+            lsn,
+            commit,
+            tx,
+            table_end: marker == "last_in_data_collection" || marker == "last",
+            incremental,
+            run_id,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    pub fn record(op: &str, before: Json, after: Json, source: Json) -> OutRecord {
+        let row = json!({"type": "struct", "optional": true, "fields": [
+            {"field": "ID", "type": "int32", "optional": false},
+            {"field": "NAME", "type": "string", "optional": true}
+        ]});
+        let mut b = row.clone();
+        b["field"] = json!("before");
+        let mut a = row;
+        a["field"] = json!("after");
+        OutRecord {
+            topic: "p.S.T".into(),
+            key: None,
+            value: Some(json!({
+                "schema": {"type": "struct", "fields": [b, a, {"field": "source"}, {"field": "op"}]},
+                "payload": {"before": before, "after": after, "source": source, "op": op}
+            })),
+            headers: vec![("__debezium.context.runId".into(), "run-1".into())],
+        }
+    }
+
+    #[test]
+    fn ops_map_to_bronze_rows() {
+        let src = json!({"schema": "S", "table": "T", "commit_scn": "120", "txId": "ab", "snapshot": "false"});
+        let e = Event::parse(&record(
+            "u",
+            Json::Null,
+            json!({"ID": 1, "NAME": "x"}),
+            src.clone(),
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (e.op, e.commit, e.tx.as_str(), e.lsn.as_str()),
+            ("upsert", 120, "ab", "120")
+        );
+        assert_eq!(e.values, vec![json!(1), json!("x")]);
+        assert_eq!(e.fields.index["name"], 1);
+        assert_eq!(e.run_id, "run-1");
+        let d = Event::parse(&record("d", json!({"ID": 2, "NAME": "y"}), Json::Null, src))
+            .unwrap()
+            .unwrap();
+        assert_eq!((d.op, d.values[0].clone()), ("delete", json!(2)));
+        let snap = json!({"schema": "S", "table": "T", "scn": "99", "snapshot": "last_in_data_collection"});
+        let r = Event::parse(&record("r", Json::Null, json!({"ID": 3}), snap))
+            .unwrap()
+            .unwrap();
+        assert_eq!((r.op, r.lsn.as_str(), r.table_end), ("load", "99", true));
+        assert_eq!(r.values[1], Json::Null);
+        assert!(!r.incremental);
+        // RFC 0304: an incremental-snapshot row is a load at its close watermark's position.
+        let inc = json!({"schema": "S", "table": "T", "scn": "99", "commit_scn": "130", "txId": "ff", "snapshot": "incremental"});
+        let i = Event::parse(&record("r", Json::Null, json!({"ID": 4}), inc))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (i.op, i.incremental, i.commit, i.tx.as_str(), i.lsn.as_str()),
+            ("load", true, 130, "ff", "130")
+        );
+    }
+
+    #[test]
+    fn tombstones_and_schema_changes_are_skipped() {
+        let mut t = record("d", Json::Null, Json::Null, json!({}));
+        t.value = None;
+        assert!(Event::parse(&t).unwrap().is_none());
+        let s = OutRecord {
+            topic: "p".into(),
+            key: None,
+            value: Some(json!({"schema": {}, "payload": {"source": {}, "ddl": "x"}})),
+            headers: vec![],
+        };
+        assert!(Event::parse(&s).unwrap().is_none());
+        let plain = OutRecord {
+            topic: "p".into(),
+            key: None,
+            value: Some(json!({"op": "c"})),
+            headers: vec![],
+        };
+        assert!(Event::parse(&plain).is_err());
+    }
+}

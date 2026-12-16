@@ -35,20 +35,45 @@ pub struct Config {
     values: BTreeMap<String, String>,
 }
 
-/// `${env:NAME}` and `${file:/path}` values are resolved when read.
+/// `${env:NAME}` and `${file:/path}` placeholders are resolved when read, also inside a longer
+/// value (`root:${env:SECRET}`), as Kafka Connect's config providers do.
 fn resolve(v: &str) -> Result<String> {
-    let t = v.trim();
-    if let Some(name) = t.strip_prefix("${env:").and_then(|r| r.strip_suffix('}')) {
-        return std::env::var(name)
-            .with_context(|| format!("environment variable {name} is not set"));
+    let mut out = String::with_capacity(v.len());
+    let mut rest = v;
+    loop {
+        let next = ["${env:", "${file:"]
+            .iter()
+            .filter_map(|m| rest.find(m).map(|i| (i, *m)))
+            .min();
+        let Some((i, marker)) = next else {
+            out.push_str(rest);
+            break;
+        };
+        let Some(end) = rest[i..].find('}') else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..i]);
+        let arg = &rest[i + marker.len()..i + end];
+        if marker == "${env:" {
+            out.push_str(
+                &std::env::var(arg)
+                    .with_context(|| format!("environment variable {arg} is not set"))?,
+            );
+        } else {
+            out.push_str(
+                std::fs::read_to_string(arg)
+                    .with_context(|| format!("read secret file {arg}"))?
+                    .trim_end(),
+            );
+        }
+        rest = &rest[i + end + 1..];
     }
-    if let Some(path) = t.strip_prefix("${file:").and_then(|r| r.strip_suffix('}')) {
-        return Ok(std::fs::read_to_string(path)
-            .with_context(|| format!("read secret file {path}"))?
-            .trim_end()
-            .to_string());
+    // A whole-value placeholder ignores the spaces around it, as before.
+    if v.trim() != v && v.trim().starts_with("${") && v.trim().ends_with('}') {
+        return resolve(v.trim());
     }
-    Ok(v.to_string())
+    Ok(out)
 }
 
 fn parse_properties(text: &str) -> BTreeMap<String, String> {
@@ -282,6 +307,21 @@ pub fn split_list(v: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn placeholders_resolve_inside_a_value() {
+        unsafe { std::env::set_var("EKOS_CDC_TEST_SECRET_X", "s3cr3t") };
+        assert_eq!(
+            super::resolve("root:${env:EKOS_CDC_TEST_SECRET_X}").unwrap(),
+            "root:s3cr3t"
+        );
+        assert_eq!(
+            super::resolve(" ${env:EKOS_CDC_TEST_SECRET_X} ").unwrap(),
+            "s3cr3t"
+        );
+        assert_eq!(super::resolve("plain ${not}").unwrap(), "plain ${not}");
+        assert!(super::resolve("${env:EKOS_CDC_TEST_UNSET_Y}").is_err());
+    }
+
     use super::*;
 
     #[test]

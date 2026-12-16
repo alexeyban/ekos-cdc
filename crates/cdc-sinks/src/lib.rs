@@ -13,6 +13,20 @@ use std::time::Duration;
 #[async_trait]
 pub trait Sink: Send {
     async fn write(&mut self, batch: &[OutRecord]) -> Result<()>;
+
+    /// Make everything written so far durable. The pipeline calls it before it stores an offset, so
+    /// an offset never points past data the sink still holds in memory (RFC 0303 §2).
+    async fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Whether a failed [`Sink::write`] may be called again with the same batch. A sink that keeps
+    /// state between writes says no: the pipeline then stops, and a restart replays from the
+    /// stored offset.
+    fn retry_safe(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str;
 }
 

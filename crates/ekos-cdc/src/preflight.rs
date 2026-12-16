@@ -212,6 +212,38 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
                     )],
                 });
             }
+            // RFC 0304: incremental snapshots write their watermarks to the signal table.
+            if let Some(sig) = &cfg.signal_collection {
+                let parts: Vec<&str> = sig.split('.').collect();
+                if let [.., schema, table] = parts.as_slice() {
+                    let (schema, table) = (schema.to_uppercase(), table.to_uppercase());
+                    let granted = pdb
+                        .query_row_as::<i64>(
+                            "SELECT COUNT(*) FROM all_tab_privs WHERE table_schema = :1 AND table_name = :2 \
+                             AND privilege = 'INSERT' AND grantee IN (USER, 'PUBLIC')",
+                            &[&schema, &table],
+                        )
+                        .unwrap_or(0)
+                        > 0
+                        || pdb
+                            .query_row_as::<i64>(
+                                "SELECT COUNT(*) FROM session_privs WHERE privilege = 'INSERT ANY TABLE'",
+                                &[],
+                            )
+                            .unwrap_or(0)
+                            > 0;
+                    out.push(Check {
+                        name: "signal table",
+                        ok: granted,
+                        detail: format!(
+                            "INSERT on {schema}.{table} for incremental snapshot watermarks"
+                        ),
+                        fix: vec![format!(
+                            "GRANT INSERT ON \"{schema}\".\"{table}\" TO {user};"
+                        )],
+                    });
+                }
+            }
             let ddl = pdb.query_row_as::<String>("SELECT DBMS_METADATA.GET_DDL('TABLE', table_name, owner) FROM all_tables WHERE ROWNUM = 1", &[]).is_ok();
             out.push(Check {
                 name: "DDL text (optional)",
@@ -230,6 +262,35 @@ pub fn run(cfg: &OracleConfig, filters: &Filters) -> Result<Vec<Check>> {
         }),
     }
     Ok(out)
+}
+
+/// Whether the checks pass: every check except the optional DDL text.
+pub fn passed(checks: &[Check]) -> bool {
+    checks
+        .iter()
+        .all(|c| c.ok || c.name == "DDL text (optional)")
+}
+
+/// The DBA script: every failed check's fix, once each, in order.
+pub fn script(checks: &[Check]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    checks
+        .iter()
+        .filter(|c| !c.ok)
+        .flat_map(|c| c.fix.iter().cloned())
+        .filter(|s| seen.insert(s.clone()))
+        .collect()
+}
+
+/// `preflight --json`: what the lakehouse plan reads (RFC 0303 §7).
+pub fn to_json(checks: &[Check]) -> serde_json::Value {
+    serde_json::json!({
+        "ok": passed(checks),
+        "checks": checks.iter().map(|c| serde_json::json!({
+            "name": c.name, "ok": c.ok, "detail": c.detail, "fix": c.fix,
+        })).collect::<Vec<_>>(),
+        "script": script(checks),
+    })
 }
 
 pub fn print(checks: &[Check]) -> bool {
