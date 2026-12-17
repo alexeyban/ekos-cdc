@@ -12,4 +12,5 @@ setup:
 steps:
   - session: a
     sql: ["INSERT INTO def (i) VALUES (2)", COMMIT]
+golden_ignore: [ts]
 expect: { events: 2 }

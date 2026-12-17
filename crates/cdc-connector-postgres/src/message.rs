@@ -20,7 +20,10 @@ impl PrefixFilter {
     pub fn new(include: &[String], exclude: &[String]) -> Result<Self> {
         let compile = |v: &[String]| -> Result<Vec<Regex>> {
             v.iter()
-                .map(|p| Regex::new(&format!("^(?:{p})$")).with_context(|| format!("bad prefix pattern `{p}`")))
+                .map(|p| {
+                    Regex::new(&format!("^(?:{p})$"))
+                        .with_context(|| format!("bad prefix pattern `{p}`"))
+                })
                 .collect()
         };
         Ok(PrefixFilter {
@@ -63,7 +66,13 @@ fn value_schema() -> Schema {
 }
 
 /// One message event.
-pub fn record(cfg: &PostgresConfig, prefix: &str, content: &[u8], source: Json, now_ms: i64) -> OutRecord {
+pub fn record(
+    cfg: &PostgresConfig,
+    prefix: &str,
+    content: &[u8],
+    source: Json,
+    now_ms: i64,
+) -> OutRecord {
     let payload = json!({
         "op": "m",
         "ts_ms": now_ms,
@@ -73,7 +82,11 @@ pub fn record(cfg: &PostgresConfig, prefix: &str, content: &[u8], source: Json, 
     });
     OutRecord {
         topic: format!("{}.message", cfg.prefix),
-        key: Some(with_schema(&key_schema(), json!({"prefix": prefix}), cfg.schemas_enable)),
+        key: Some(with_schema(
+            &key_schema(),
+            json!({"prefix": prefix}),
+            cfg.schemas_enable,
+        )),
         value: Some(with_schema(&value_schema(), payload, cfg.schemas_enable)),
         headers: vec![],
     }

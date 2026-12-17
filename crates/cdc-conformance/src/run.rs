@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-
 use crate::db::{self, Db, Endpoints, Kind};
 
 /// Where things are and which database the run is for.
@@ -244,10 +243,7 @@ fn wait_for_sentinel(
         let topics = record::topics_for(c, prefix)?;
         if topics.contains(&topic) {
             let recs = record::read_all(c, std::slice::from_ref(&topic))?;
-            if recs
-                .iter()
-                .any(|r| sentinel_label(&r.value) == Some(label))
-            {
+            if recs.iter().any(|r| sentinel_label(&r.value) == Some(label)) {
                 return Ok(());
             }
         }
@@ -275,8 +271,7 @@ fn sentinel_label(value: &serde_json::Value) -> Option<&str> {
 pub fn data_events(recs: &[Rec], prefix: &str) -> usize {
     recs.iter()
         .filter(|r| {
-            r.topic.starts_with(&format!("{prefix}."))
-                && !crate::db::is_sentinel_topic(&r.topic)
+            r.topic.starts_with(&format!("{prefix}.")) && !crate::db::is_sentinel_topic(&r.topic)
         })
         .count()
 }

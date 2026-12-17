@@ -28,7 +28,9 @@ fn check(name: impl Into<String>, ok: bool, detail: impl Into<String>, fix: Vec<
 pub const MIN_MAJOR: i64 = 14;
 
 async fn setting(c: &tokio_postgres::Client, name: &str) -> Result<String> {
-    Ok(c.query_one("SELECT current_setting($1)", &[&name]).await?.get(0))
+    Ok(c.query_one("SELECT current_setting($1)", &[&name])
+        .await?
+        .get(0))
 }
 
 pub async fn run(cfg: &PostgresConfig, filters: &Filters) -> Result<Vec<Check>> {
@@ -92,7 +94,9 @@ async fn server(c: &tokio_postgres::Client, out: &mut Vec<Check>) -> Result<()> 
     out.push(check(
         "max_slot_wal_keep_size (optional)",
         keep != "-1",
-        format!("{keep}: a slot holds WAL while the connector is stopped; -1 lets it fill the disk"),
+        format!(
+            "{keep}: a slot holds WAL while the connector is stopped; -1 lets it fill the disk"
+        ),
         vec!["ALTER SYSTEM SET max_slot_wal_keep_size = '50GB'; SELECT pg_reload_conf();".into()],
     ));
     Ok(())
@@ -116,7 +120,11 @@ async fn role(c: &tokio_postgres::Client, user: &str, out: &mut Vec<Check>) -> R
     Ok(superuser)
 }
 
-async fn slot(c: &tokio_postgres::Client, cfg: &PostgresConfig, out: &mut Vec<Check>) -> Result<()> {
+async fn slot(
+    c: &tokio_postgres::Client,
+    cfg: &PostgresConfig,
+    out: &mut Vec<Check>,
+) -> Result<()> {
     let existing = c
         .query_opt(
             "SELECT active, wal_status::text FROM pg_replication_slots WHERE slot_name = $1",

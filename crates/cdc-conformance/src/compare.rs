@@ -252,6 +252,25 @@ pub fn normalise(
                             src.insert((*f).into(), ord.get(class, &v));
                         }
                     }
+                    // PostgreSQL's `sequence` (EKOS RFC 0307): `["<last commit LSN>","<lsn>"]`. The head
+                    // is the previous transaction's end, which lands on the next change's LSN in one
+                    // run and bytes before it in another: a recording can only say it is there. The
+                    // second element is the change's LSN, ordered like `lsn`.
+                    if src.get("connector") == Some(&json!("postgresql"))
+                        && let Some(text) = src.get("sequence").and_then(Json::as_str)
+                        && let Ok(Json::Array(parts)) = serde_json::from_str::<Json>(text)
+                    {
+                        let head = parts
+                            .first()
+                            .filter(|h| !h.is_null())
+                            .map(|_| json!("<lsn>"));
+                        let lsn = parts
+                            .get(1)
+                            .and_then(Json::as_str)
+                            .and_then(|l| l.parse::<u64>().ok())
+                            .map(|l| ord.get("lsn", &json!(l)));
+                        src.insert("sequence".into(), json!([head, lsn]));
+                    }
                 }
             }
             if mode == Mode::Golden {

@@ -77,7 +77,10 @@ impl Modes {
                 "string" => IntervalMode::String,
                 o => bail!("interval.handling.mode `{o}`"),
             },
-            placeholder: c.str_or("unavailable.value.placeholder", "__debezium_unavailable_value")?,
+            placeholder: c.str_or(
+                "unavailable.value.placeholder",
+                "__debezium_unavailable_value",
+            )?,
         })
     }
 }
@@ -90,9 +93,9 @@ impl KeyColumns {
     pub fn parse(v: &str) -> Result<Self> {
         let mut out = vec![];
         for entry in v.split(';').map(str::trim).filter(|e| !e.is_empty()) {
-            let (t, cols) = entry
-                .rsplit_once(':')
-                .with_context(|| format!("message.key.columns entry `{entry}` needs `table:columns`"))?;
+            let (t, cols) = entry.rsplit_once(':').with_context(|| {
+                format!("message.key.columns entry `{entry}` needs `table:columns`")
+            })?;
             let re = Regex::new(&format!("(?i)^(?:{t})$"))
                 .with_context(|| format!("bad table pattern `{t}`"))?;
             let cols = cols
@@ -124,7 +127,9 @@ pub enum Kind {
     Float32,
     Float64,
     /// `numeric(p,s)`.
-    Decimal { scale: i32 },
+    Decimal {
+        scale: i32,
+    },
     /// `numeric` without a type modifier.
     VariableDecimal,
     Money,
@@ -137,13 +142,21 @@ pub enum Kind {
     /// `bit(1)`.
     Bit,
     /// `bit(n)`, `varbit(n)`.
-    Bits { length: u32 },
+    Bits {
+        length: u32,
+    },
     Date,
     /// `time(p)` (microseconds of the day).
-    Time { precision: u32 },
+    Time {
+        precision: u32,
+    },
     TimeTz,
-    Timestamp { precision: u32 },
-    TimestampTz { precision: u32 },
+    Timestamp {
+        precision: u32,
+    },
+    TimestampTz {
+        precision: u32,
+    },
     Interval,
     /// An array of the element type (see [`PgColumn::element`]).
     Array,
@@ -199,7 +212,7 @@ impl PgColumn {
             "float4" => Kind::Float32,
             "float8" => Kind::Float64,
             "numeric" if self.typmod >= 4 => Kind::Decimal {
-                scale: ((self.typmod - 4) & 0xFFFF) as i32,
+                scale: (self.typmod - 4) & 0xFFFF,
             },
             "numeric" => Kind::VariableDecimal,
             "money" => Kind::Money,
@@ -280,7 +293,9 @@ impl PgColumn {
             Kind::Uuid => named(Type::String, "io.debezium.data.Uuid"),
             Kind::Json => named(Type::String, "io.debezium.data.Json"),
             Kind::Xml => named(Type::String, "io.debezium.data.Xml"),
-            Kind::Enum => named(Type::String, logical::ENUM).param("allowed", self.enum_labels.join(",")),
+            Kind::Enum => {
+                named(Type::String, logical::ENUM).param("allowed", self.enum_labels.join(","))
+            }
             Kind::Bytes => match modes.binary {
                 BinaryMode::Bytes => plain(Type::Bytes),
                 _ => plain(Type::String),
@@ -290,7 +305,9 @@ impl PgColumn {
             }
             Kind::Date if connect => named(Type::Int32, "org.apache.kafka.connect.data.Date"),
             Kind::Date => named(Type::Int32, "io.debezium.time.Date"),
-            Kind::Time { .. } if connect => named(Type::Int32, "org.apache.kafka.connect.data.Time"),
+            Kind::Time { .. } if connect => {
+                named(Type::Int32, "org.apache.kafka.connect.data.Time")
+            }
             Kind::Time { precision } if precision <= 3 && modes.time == TimeMode::Adaptive => {
                 named(Type::Int32, "io.debezium.time.Time")
             }
@@ -299,7 +316,9 @@ impl PgColumn {
             Kind::Timestamp { .. } if connect => {
                 named(Type::Int64, "org.apache.kafka.connect.data.Timestamp")
             }
-            Kind::Timestamp { precision } if precision <= 3 => named(Type::Int64, logical::TIMESTAMP),
+            Kind::Timestamp { precision } if precision <= 3 => {
+                named(Type::Int64, logical::TIMESTAMP)
+            }
             Kind::Timestamp { .. } => named(Type::Int64, logical::MICRO_TIMESTAMP),
             Kind::TimestampTz { .. } => named(Type::String, logical::ZONED_TIMESTAMP),
             Kind::Interval if modes.interval == IntervalMode::String => {
@@ -343,7 +362,9 @@ impl PgColumn {
             (Kind::Bool, "false") => "f".to_string(),
             _ => literal,
         };
-        self.value(Some(&literal), modes).ok().filter(|v| !v.is_null())
+        self.value(Some(&literal), modes)
+            .ok()
+            .filter(|v| !v.is_null())
     }
 
     /// A value from its text output (`None`: SQL NULL).
@@ -369,16 +390,16 @@ impl PgColumn {
 fn literal_text(expr: &str) -> Option<String> {
     let mut e = expr.trim();
     // Strip casts: `'…'::date`, `'-3'::integer`.
-    if e.starts_with('\'') {
+    if let Some(body) = e.strip_prefix('\'') {
         let mut out = String::new();
-        let mut chars = e[1..].char_indices().peekable();
+        let mut chars = body.char_indices().peekable();
         while let Some((i, c)) = chars.next() {
             if c == '\'' {
                 if chars.peek().map(|(_, n)| *n) == Some('\'') {
                     out.push('\'');
                     chars.next();
                 } else {
-                    let rest = &e[1 + i + 1..];
+                    let rest = &body[i + 1..];
                     return (rest.is_empty() || rest.starts_with("::")).then_some(out);
                 }
             } else {
@@ -474,7 +495,11 @@ fn decode(kind: Kind, t: &str, modes: &Modes) -> Result<Json> {
             let micros = time_micros(t)?;
             let millis = modes.time == TimeMode::Connect
                 || (modes.time == TimeMode::Adaptive && precision <= 3);
-            if millis { json!(micros / 1000) } else { json!(micros) }
+            if millis {
+                json!(micros / 1000)
+            } else {
+                json!(micros)
+            }
         }
         Kind::TimeTz => json!(zoned_time(t)?),
         Kind::Timestamp { precision } => {
@@ -486,7 +511,11 @@ fn decode(kind: Kind, t: &str, modes: &Modes) -> Result<Json> {
                 ("-infinity", false) => json!(i64::MIN),
                 _ => {
                     let dt = DateTime::parse(t).with_context(|| format!("timestamp `{t}`"))?;
-                    if millis { json!(dt.epoch_millis()) } else { json!(dt.epoch_micros()) }
+                    if millis {
+                        json!(dt.epoch_millis())
+                    } else {
+                        json!(dt.epoch_micros())
+                    }
                 }
             }
         }
@@ -667,7 +696,12 @@ fn interval_iso(t: &str) -> Result<String> {
     let (y, mo, d, us) = interval_parts(t)?;
     let neg = us < 0;
     let a = us.abs();
-    let (h, m, s, f) = (a / 3_600_000_000, a / 60_000_000 % 60, a / 1_000_000 % 60, a % 1_000_000);
+    let (h, m, s, f) = (
+        a / 3_600_000_000,
+        a / 60_000_000 % 60,
+        a / 1_000_000 % 60,
+        a % 1_000_000,
+    );
     let sign = if neg { "-" } else { "" };
     let secs = if f == 0 {
         format!("{sign}{s}")
@@ -675,7 +709,13 @@ fn interval_iso(t: &str) -> Result<String> {
         let frac = format!("{f:06}");
         format!("{sign}{s}.{}", frac.trim_end_matches('0'))
     };
-    let hm = |v: i64| if neg && v != 0 { format!("-{v}") } else { v.to_string() };
+    let hm = |v: i64| {
+        if neg && v != 0 {
+            format!("-{v}")
+        } else {
+            v.to_string()
+        }
+    };
     Ok(format!("P{y}Y{mo}M{d}DT{}H{}M{secs}S", hm(h), hm(m)))
 }
 
@@ -714,13 +754,32 @@ mod tests {
         let m = modes();
         let n12_2 = col("numeric", (12 << 16 | 2) + 4);
         assert_eq!(n12_2.value(Some("10.50"), &m).unwrap(), json!("BBo="));
-        assert_eq!(col("numeric", -1).value(Some("NaN"), &m).unwrap(), Json::Null);
-        assert_eq!(col("numeric", -1).value(Some("NaN"), &string_modes()).unwrap(), json!("NAN"));
-        assert_eq!(col("float4", -1).value(Some("NaN"), &m).unwrap(), json!("NaN"));
-        assert_eq!(col("money", -1).value(Some("$12.34"), &m).unwrap(), json!("BNI="));
-        assert_eq!(col("money", -1).value(Some("-$0.01"), &m).unwrap(), json!("/w=="));
         assert_eq!(
-            col("money", -1).value(Some("$92,233,720,368,547,758.07"), &m).unwrap(),
+            col("numeric", -1).value(Some("NaN"), &m).unwrap(),
+            Json::Null
+        );
+        assert_eq!(
+            col("numeric", -1)
+                .value(Some("NaN"), &string_modes())
+                .unwrap(),
+            json!("NAN")
+        );
+        assert_eq!(
+            col("float4", -1).value(Some("NaN"), &m).unwrap(),
+            json!("NaN")
+        );
+        assert_eq!(
+            col("money", -1).value(Some("$12.34"), &m).unwrap(),
+            json!("BNI=")
+        );
+        assert_eq!(
+            col("money", -1).value(Some("-$0.01"), &m).unwrap(),
+            json!("/w==")
+        );
+        assert_eq!(
+            col("money", -1)
+                .value(Some("$92,233,720,368,547,758.07"), &m)
+                .unwrap(),
             json!("f/////////8=")
         );
     }
@@ -728,54 +787,115 @@ mod tests {
     #[test]
     fn dates_times_and_zones() {
         let m = modes();
-        assert_eq!(col("date", -1).value(Some("2026-12-15"), &m).unwrap(), json!(20802));
-        assert_eq!(col("date", -1).value(Some("infinity"), &m).unwrap(), json!(DATE_INFINITY));
-        assert_eq!(col("timestamp", 0).value(Some("infinity"), &m).unwrap(), json!(MILLIS_INFINITY));
-        assert_eq!(col("timestamp", -1).value(Some("-infinity"), &m).unwrap(), json!(i64::MIN));
         assert_eq!(
-            col("timestamptz", -1).value(Some("2026-12-15 10:11:12.123456+05:30"), &m).unwrap(),
+            col("date", -1).value(Some("2026-12-15"), &m).unwrap(),
+            json!(20802)
+        );
+        assert_eq!(
+            col("date", -1).value(Some("infinity"), &m).unwrap(),
+            json!(DATE_INFINITY)
+        );
+        assert_eq!(
+            col("timestamp", 0).value(Some("infinity"), &m).unwrap(),
+            json!(MILLIS_INFINITY)
+        );
+        assert_eq!(
+            col("timestamp", -1).value(Some("-infinity"), &m).unwrap(),
+            json!(i64::MIN)
+        );
+        assert_eq!(
+            col("timestamptz", -1)
+                .value(Some("2026-12-15 10:11:12.123456+05:30"), &m)
+                .unwrap(),
             json!("2026-12-15T04:41:12.123456Z")
         );
         assert_eq!(
-            col("timestamptz", -1).value(Some("1970-01-01 00:00:00+00"), &m).unwrap(),
+            col("timestamptz", -1)
+                .value(Some("1970-01-01 00:00:00+00"), &m)
+                .unwrap(),
             json!("1970-01-01T00:00:00.000000Z")
         );
         assert_eq!(
-            col("timestamptz", 3).value(Some("2026-12-15 10:11:12.1+00"), &m).unwrap(),
+            col("timestamptz", 3)
+                .value(Some("2026-12-15 10:11:12.1+00"), &m)
+                .unwrap(),
             json!("2026-12-15T10:11:12.100Z")
         );
-        assert_eq!(col("timetz", -1).value(Some("10:11:12.5+05:30"), &m).unwrap(), json!("04:41:12.5Z"));
-        assert_eq!(col("timetz", -1).value(Some("00:00:00-08"), &m).unwrap(), json!("08:00:00Z"));
         assert_eq!(
-            col("interval", -1).value(Some("1 year 2 mons 3 days 04:05:06.789"), &m).unwrap(),
+            col("timetz", -1)
+                .value(Some("10:11:12.5+05:30"), &m)
+                .unwrap(),
+            json!("04:41:12.5Z")
+        );
+        assert_eq!(
+            col("timetz", -1).value(Some("00:00:00-08"), &m).unwrap(),
+            json!("08:00:00Z")
+        );
+        assert_eq!(
+            col("interval", -1)
+                .value(Some("1 year 2 mons 3 days 04:05:06.789"), &m)
+                .unwrap(),
             json!(37_091_106_789_000i64)
         );
         let s = string_modes();
         assert_eq!(
-            col("interval", -1).value(Some("1 year 2 mons 3 days 04:05:06.5"), &s).unwrap(),
+            col("interval", -1)
+                .value(Some("1 year 2 mons 3 days 04:05:06.5"), &s)
+                .unwrap(),
             json!("P1Y2M3DT4H5M6.5S")
         );
-        assert_eq!(col("interval", -1).value(Some("-1 days"), &s).unwrap(), json!("P0Y0M-1DT0H0M0S"));
-        assert_eq!(col("time", -1).value(Some("10:11:12.123456"), &s).unwrap(), json!(36_672_123));
-        assert_eq!(col("bytea", -1).value(Some("\\x0aff"), &s).unwrap(), json!("0aff"));
+        assert_eq!(
+            col("interval", -1).value(Some("-1 days"), &s).unwrap(),
+            json!("P0Y0M-1DT0H0M0S")
+        );
+        assert_eq!(
+            col("time", -1).value(Some("10:11:12.123456"), &s).unwrap(),
+            json!(36_672_123)
+        );
+        assert_eq!(
+            col("bytea", -1).value(Some("\\x0aff"), &s).unwrap(),
+            json!("0aff")
+        );
     }
 
     #[test]
     fn bits_arrays_and_defaults() {
         let m = modes();
-        assert_eq!(col("bit", 8).value(Some("10101010"), &m).unwrap(), json!("qg=="));
-        assert_eq!(col("varbit", 16).value(Some("101"), &m).unwrap(), json!("BQ=="));
-        assert_eq!(col("bit", 8).value(Some("00000000"), &m).unwrap(), json!(""));
-        assert_eq!(col("varbit", 16).value(Some("1111000011110000"), &m).unwrap(), json!("8PA="));
+        assert_eq!(
+            col("bit", 8).value(Some("10101010"), &m).unwrap(),
+            json!("qg==")
+        );
+        assert_eq!(
+            col("varbit", 16).value(Some("101"), &m).unwrap(),
+            json!("BQ==")
+        );
+        assert_eq!(
+            col("bit", 8).value(Some("00000000"), &m).unwrap(),
+            json!("")
+        );
+        assert_eq!(
+            col("varbit", 16)
+                .value(Some("1111000011110000"), &m)
+                .unwrap(),
+            json!("8PA=")
+        );
         assert_eq!(col("bit", 1).value(Some("1"), &m).unwrap(), json!(true));
         let ai = PgColumn {
             element: Some("int4".into()),
             ..col("_int4", -1)
         };
-        assert_eq!(ai.value(Some("{1,2,NULL}"), &m).unwrap(), json!([1, 2, null]));
+        assert_eq!(
+            ai.value(Some("{1,2,NULL}"), &m).unwrap(),
+            json!([1, 2, null])
+        );
         assert_eq!(
             parse_array(r#"{"a","b c",NULL,"q\"x"}"#).unwrap(),
-            vec![Some("a".into()), Some("b c".into()), None, Some("q\"x".into())]
+            vec![
+                Some("a".into()),
+                Some("b c".into()),
+                None,
+                Some("q\"x".into())
+            ]
         );
         let with = |t: &str, typmod: i32, d: &str| {
             PgColumn {
@@ -787,10 +907,19 @@ mod tests {
         };
         assert_eq!(with("int4", -1, "7"), Some(json!(7)));
         assert_eq!(with("int4", -1, "'-3'::integer"), Some(json!(-3)));
-        assert_eq!(with("varchar", 14, "'x''y'::character varying"), Some(json!("x'y")));
+        assert_eq!(
+            with("varchar", 14, "'x''y'::character varying"),
+            Some(json!("x'y"))
+        );
         assert_eq!(with("date", -1, "'2026-01-02'::date"), Some(json!(20455)));
-        assert_eq!(with("numeric", (6 << 16 | 2) + 4, "1.5"), Some(json!("AJY=")));
-        assert_eq!(with("int4", -1, "nextval('app.def_id_seq'::regclass)"), Some(json!(0)));
+        assert_eq!(
+            with("numeric", (6 << 16 | 2) + 4, "1.5"),
+            Some(json!("AJY="))
+        );
+        assert_eq!(
+            with("int4", -1, "nextval('app.def_id_seq'::regclass)"),
+            Some(json!(0))
+        );
         assert_eq!(with("timestamp", -1, "now()"), Some(json!(0)));
         assert_eq!(with("int4", -1, "NULL::integer"), None);
         assert_eq!(with("bool", -1, "true"), Some(json!(true)));

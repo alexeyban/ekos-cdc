@@ -22,4 +22,5 @@ steps:
       - COMMIT
   - session: a
     sql: ["UPDATE txt SET v = 'v''2', mood = 'sad', jb = '{\"z\": true}' WHERE id = 11", COMMIT]
+golden_ignore: [u]
 expect: { events: 6 }

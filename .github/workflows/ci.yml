@@ -52,3 +52,29 @@ jobs:
           name: sqlserver-golden-runs
           path: conformance/runs/
           retention-days: 7
+
+  # EKOS RFC 0307: the PostgreSQL connector against Debezium 3.7.1's committed recordings (golden mode).
+  # PostgreSQL 16 (logical decoding on) and Kafka run in Docker.
+  postgres-golden:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Start PostgreSQL and Kafka
+        run: docker compose -f conformance/compose/postgres.yaml up -d postgres kafka
+      - run: cargo build -p ekos-cdc -p cdc-conformance
+      - name: Prepare PostgreSQL
+        run: conformance/scripts/prepare-postgres.sh
+      - name: Golden conformance
+        run: >-
+          target/debug/cdc-conf run conformance/scenarios/shared conformance/scenarios/postgres
+          --database postgres --mode golden --sut-bin target/debug/ekos-cdc
+      - name: Keep the run directories
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-golden-runs
+          path: conformance/runs/
+          retention-days: 7

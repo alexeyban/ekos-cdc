@@ -139,7 +139,9 @@ impl PostgresConfig {
                 "snapshot.mode `{other}` is not supported (initial, initial_only, no_data, when_needed, never, always)"
             ),
         };
-        let publication_mode = match c.str_or("publication.autocreate.mode", "all_tables")?.as_str()
+        let publication_mode = match c
+            .str_or("publication.autocreate.mode", "all_tables")?
+            .as_str()
         {
             "all_tables" => PublicationMode::AllTables,
             "filtered" => PublicationMode::Filtered,
@@ -291,7 +293,11 @@ pub fn classify(key: &str) -> Option<KeyClass> {
         "key.converter.schemas.enable",
         "value.converter.schemas.enable",
     ];
-    const MAPPED: &[&str] = &["connector.class", "offset.storage.file.filename", "offset.storage"];
+    const MAPPED: &[&str] = &[
+        "connector.class",
+        "offset.storage.file.filename",
+        "offset.storage",
+    ];
     const NOT_APPLICABLE: &[&str] = &[
         "tasks.max",
         "key.converter",

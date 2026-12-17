@@ -11,7 +11,9 @@ use crate::offset::Position;
 use crate::types::{Kind, PgColumn};
 use crate::{PostgresConfig, PublicationMode, SnapshotMode};
 use anyhow::{Context, Result, anyhow, bail};
-use cdc_core::envelope::{Change, Column, EnvelopeBuilder, Op, OutRecord, Prepared, TableDef, TableId};
+use cdc_core::envelope::{
+    Change, Column, EnvelopeBuilder, Op, OutRecord, Prepared, TableDef, TableId,
+};
 use cdc_core::filters::Filters;
 use cdc_runtime::metrics::Metrics;
 use cdc_runtime::pipeline::SourceMsg;
@@ -86,11 +88,10 @@ impl Connector {
         metrics: Arc<Metrics>,
         stop: Arc<AtomicBool>,
     ) -> Result<Self> {
-        let client = cfg
-            .endpoint
-            .connect(false)
-            .await
-            .with_context(|| format!("connect to {}:{}", cfg.endpoint.host, cfg.endpoint.port))?;
+        let client =
+            cfg.endpoint.connect(false).await.with_context(|| {
+                format!("connect to {}:{}", cfg.endpoint.host, cfg.endpoint.port)
+            })?;
         let tables = catalog::read_tables(&client, &cfg.endpoint.dbname).await?;
         let builder = crate::envelope_builder(&cfg);
         Ok(Connector {
@@ -183,13 +184,24 @@ impl Connector {
             .iter()
             .map(|c| cols.iter().position(|x| x.name == c.name))
             .collect();
-        self.compiled.insert(id.clone(), Compiled { prepared, cols, slots });
+        self.compiled.insert(
+            id.clone(),
+            Compiled {
+                prepared,
+                cols,
+                slots,
+            },
+        );
     }
 
     /// A table as a `RELATION` message describes it: the message's columns, types and modifiers in its
     /// order (the tuples that follow are in that order, whatever DDL ran since); the catalog adds only
     /// what the message lacks — nullability, defaults, enum labels — matched by name.
-    async fn compile_relation(&mut self, id: &TableId, rel_cols: &[(String, u32, i32)]) -> Result<()> {
+    async fn compile_relation(
+        &mut self,
+        id: &TableId,
+        rel_cols: &[(String, u32, i32)],
+    ) -> Result<()> {
         let mut cols = Vec::with_capacity(rel_cols.len());
         for (name, oid, typmod) in rel_cols {
             let known = self
@@ -218,7 +230,11 @@ impl Connector {
             };
             cols.push(col);
         }
-        let catalog_key = self.tables.get(id).map(|t| t.key.clone()).unwrap_or_default();
+        let catalog_key = self
+            .tables
+            .get(id)
+            .map(|t| t.key.clone())
+            .unwrap_or_default();
         self.compile_columns(id, cols, catalog_key);
         Ok(())
     }
@@ -253,7 +269,12 @@ impl Connector {
             self.compile(id)?;
         }
         self.ensure_publication(&captured).await?;
-        let repl = self.cfg.endpoint.connect(true).await.context("replication connection")?;
+        let repl = self
+            .cfg
+            .endpoint
+            .connect(true)
+            .await
+            .context("replication connection")?;
         let slot_exists = self.slot_exists().await?;
         let snapshot = match self.cfg.snapshot_mode {
             SnapshotMode::Initial | SnapshotMode::InitialOnly => {
@@ -275,7 +296,8 @@ impl Connector {
         } else {
             let (consistent, snapshot_name) = self.create_slot(&repl, snapshot).await?;
             if snapshot {
-                self.snapshot(&captured, snapshot_name.as_deref(), consistent).await?;
+                self.snapshot(&captured, snapshot_name.as_deref(), consistent)
+                    .await?;
             } else {
                 let p = Position {
                     lsn_proc: consistent,
@@ -322,7 +344,10 @@ impl Connector {
             (PublicationMode::Disabled, false) => bail!(
                 "publication `{name}` does not exist and publication.autocreate.mode is disabled"
             ),
-            (PublicationMode::Disabled | PublicationMode::AllTables | PublicationMode::NoTables, true) => {
+            (
+                PublicationMode::Disabled | PublicationMode::AllTables | PublicationMode::NoTables,
+                true,
+            ) => {
                 return Ok(());
             }
             (PublicationMode::AllTables, false) => {
@@ -340,10 +365,9 @@ impl Connector {
                 format!("ALTER PUBLICATION {} SET TABLE {list}", quote(name))
             }
         };
-        self.client
-            .batch_execute(&sql)
-            .await
-            .with_context(|| format!("{sql} (the user needs CREATE on the database and ownership of the tables)"))?;
+        self.client.batch_execute(&sql).await.with_context(|| {
+            format!("{sql} (the user needs CREATE on the database and ownership of the tables)")
+        })?;
         tracing::info!("publication: {sql}");
         Ok(())
     }
@@ -382,7 +406,11 @@ impl Connector {
         let sql = format!(
             "CREATE_REPLICATION_SLOT {} LOGICAL pgoutput {}",
             quote(&self.cfg.slot),
-            if export { "EXPORT_SNAPSHOT" } else { "NOEXPORT_SNAPSHOT" }
+            if export {
+                "EXPORT_SNAPSHOT"
+            } else {
+                "NOEXPORT_SNAPSHOT"
+            }
         );
         let msgs = repl.simple_query(&sql).await.with_context(|| sql.clone())?;
         for m in msgs {
@@ -433,12 +461,22 @@ impl Connector {
                     .map(|c| quote(&c.name))
                     .collect::<Vec<_>>()
                     .join(", ");
-                format!("SELECT {cols} FROM {}.{}", quote(&id.schema), quote(&id.table))
+                format!(
+                    "SELECT {cols} FROM {}.{}",
+                    quote(&id.schema),
+                    quote(&id.table)
+                )
             };
-            let msgs = self.client.simple_query(&select).await.with_context(|| select.clone())?;
+            let msgs = self
+                .client
+                .simple_query(&select)
+                .await
+                .with_context(|| select.clone())?;
             let mut first_in_table = true;
             for m in msgs {
-                let SimpleQueryMessage::Row(r) = m else { continue };
+                let SimpleQueryMessage::Row(r) = m else {
+                    continue;
+                };
                 let c = &self.compiled[id];
                 let mut values = Vec::with_capacity(c.cols.len());
                 for (i, col) in c.cols.iter().enumerate() {
@@ -482,8 +520,12 @@ impl Connector {
             offset: Some(p.to_json()),
         })
         .await?;
-        self.metrics.snapshot_running.store(false, Ordering::Relaxed);
-        self.metrics.snapshot_completed.store(true, Ordering::Relaxed);
+        self.metrics
+            .snapshot_running
+            .store(false, Ordering::Relaxed);
+        self.metrics
+            .snapshot_completed
+            .store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -507,7 +549,10 @@ impl Connector {
             after: Some(values),
             source,
         };
-        batch.extend(self.builder.build_prepared(&c.prepared, &ch, cdc_core::envelope::now()));
+        batch.extend(
+            self.builder
+                .build_prepared(&c.prepared, &ch, cdc_core::envelope::now()),
+        );
         self.metrics
             .total_number_of_events_seen
             .fetch_add(1, Ordering::Relaxed);
@@ -699,7 +744,8 @@ impl Connector {
                     })
                 });
                 if !current {
-                    self.tables = catalog::read_tables(&self.client, &self.cfg.endpoint.dbname).await?;
+                    self.tables =
+                        catalog::read_tables(&self.client, &self.cfg.endpoint.dbname).await?;
                 }
                 if self.filters.table(&id.schema, &id.table) && self.tables.contains_key(&id) {
                     self.compile_relation(&id, &rel_cols).await?;
@@ -708,13 +754,31 @@ impl Connector {
                 self.relations.insert(r.rel_id(), (id, names));
             }
             M::Insert(i) => {
-                self.change(i.rel_id(), Op::Create, None, Some(i.tuple()), at, cur, batch, resume)
-                    .await?;
+                self.change(
+                    i.rel_id(),
+                    Op::Create,
+                    None,
+                    Some(i.tuple()),
+                    at,
+                    cur,
+                    batch,
+                    resume,
+                )
+                .await?;
             }
             M::Update(u) => {
                 let before = u.old_tuple().or(u.key_tuple());
-                self.change(u.rel_id(), Op::Update, before, Some(u.new_tuple()), at, cur, batch, resume)
-                    .await?;
+                self.change(
+                    u.rel_id(),
+                    Op::Update,
+                    before,
+                    Some(u.new_tuple()),
+                    at,
+                    cur,
+                    batch,
+                    resume,
+                )
+                .await?;
             }
             M::Delete(d) => {
                 let before = d.old_tuple().or(d.key_tuple());
@@ -767,7 +831,9 @@ impl Connector {
         let decode = |t: &Tuple, old: bool, from: Option<&Vec<Json>>| -> Result<Vec<Json>> {
             let mut out = vec![Json::Null; c.cols.len()];
             for (pos, d) in t.tuple_data().iter().enumerate() {
-                let Some(Some(i)) = c.slots.get(pos) else { continue };
+                let Some(Some(i)) = c.slots.get(pos) else {
+                    continue;
+                };
                 let col = &c.cols[*i];
                 out[*i] = match d {
                     TupleData::Null if old && col.not_null => zero(col),
@@ -803,7 +869,10 @@ impl Connector {
             after,
             source,
         };
-        batch.extend(self.builder.build_prepared(&c.prepared, &ch, cdc_core::envelope::now()));
+        batch.extend(
+            self.builder
+                .build_prepared(&c.prepared, &ch, cdc_core::envelope::now()),
+        );
         self.emitted = true;
         self.metrics
             .total_number_of_events_seen
@@ -867,7 +936,14 @@ impl Connector {
             }
         };
         let id = TableId::new(&self.cfg.endpoint.dbname, "", "");
-        let mut source = self.source(&id, (ts_us / 1000, ts_us, ts_us * 1000), "false", self.last_end, at, 0);
+        let mut source = self.source(
+            &id,
+            (ts_us / 1000, ts_us, ts_us * 1000),
+            "false",
+            self.last_end,
+            at,
+            0,
+        );
         source["txId"] = json!(xid);
         batch.push(crate::message::record(
             &self.cfg,
@@ -954,7 +1030,10 @@ mod tests {
         assert_eq!(marker(true, true, true, true), "last");
         assert_eq!(marker(true, false, true, false), "first");
         assert_eq!(marker(false, false, true, true), "last_in_data_collection");
-        assert_eq!(marker(false, false, true, false), "first_in_data_collection");
+        assert_eq!(
+            marker(false, false, true, false),
+            "first_in_data_collection"
+        );
         assert_eq!(marker(false, false, false, false), "true");
     }
 }
