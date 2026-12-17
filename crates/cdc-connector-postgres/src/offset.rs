@@ -10,6 +10,9 @@ use crate::lsn::Lsn;
 use anyhow::Result;
 use serde_json::{Value as Json, json};
 
+/// `tx_final` of a position read from a Debezium offset.
+pub const UNKNOWN_TX: Lsn = Lsn(u64::MAX);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Position {
     pub lsn_proc: Lsn,
@@ -45,7 +48,8 @@ impl Position {
         Ok(Position {
             lsn_proc,
             lsn_commit,
-            tx_final: n("ekos_tx_final").unwrap_or(lsn_commit),
+            // Debezium's offset does not say which transaction `lsn_proc` belonged to.
+            tx_final: n("ekos_tx_final").unwrap_or(UNKNOWN_TX),
             confirmed: n("ekos_confirmed").unwrap_or(lsn_commit),
             tx_id: v.get("txId").and_then(Json::as_i64),
             ts_usec: v.get("ts_usec").and_then(Json::as_i64).unwrap_or(0),
@@ -59,7 +63,12 @@ impl Position {
     }
 
     /// Whether a change of the transaction committing at `commit`, at `lsn`, was delivered already.
+    /// After a Debezium offset (no `ekos_tx_final`): whatever lies at or before `lsn_proc`, as
+    /// Debezium's own position locator treats it.
     pub fn delivered(&self, commit: Lsn, lsn: Lsn) -> bool {
+        if self.tx_final == UNKNOWN_TX {
+            return lsn <= self.lsn_proc;
+        }
         commit < self.tx_final || (commit == self.tx_final && lsn <= self.lsn_proc)
     }
 }
@@ -83,10 +92,13 @@ mod tests {
         assert!(p.delivered(Lsn(30), Lsn(20)));
         assert!(!p.delivered(Lsn(30), Lsn(21)));
         assert!(p.delivered(Lsn(29), Lsn(999)));
-        let dbz = json!({"lsn_proc": 26618280, "lsn_commit": 26618200, "lsn": 26618280, "txId": 755, "ts_usec": 1});
+        // As Debezium 3.7.1 stores it mid-stream (recorded): no `lsn_commit`.
+        let dbz = json!({"lsn_proc": 55721480, "lsn_events_processed": 1, "messageType": "INSERT",
+                          "lsn": 55721480, "txId": 4011, "ts_usec": 1});
         let q = Position::from_json(&dbz).unwrap();
-        assert_eq!(q.lsn_commit, Lsn(26618200));
+        assert_eq!(q.confirmed, Lsn(55721480));
         assert!(q.snapshot_completed);
-        assert!(!q.delivered(Lsn(26618400), Lsn(26618401)));
+        assert!(q.delivered(Lsn(55721600), Lsn(55721480)));
+        assert!(!q.delivered(Lsn(55721600), Lsn(55721481)));
     }
 }

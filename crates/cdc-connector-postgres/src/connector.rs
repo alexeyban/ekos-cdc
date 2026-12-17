@@ -362,6 +362,27 @@ impl Connector {
             }
             (PublicationMode::Filtered, true) if captured.is_empty() => return Ok(()),
             (PublicationMode::Filtered, true) => {
+                // As Debezium: an existing publication that already lists exactly these tables is
+                // left alone (it may belong to another user, as Debezium's does after a take-over).
+                let rows = self
+                    .client
+                    .query(
+                        "SELECT schemaname::text, tablename::text FROM pg_publication_tables WHERE pubname = $1",
+                        &[name],
+                    )
+                    .await?;
+                let mut have: Vec<(String, String)> =
+                    rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+                let mut want: Vec<(String, String)> = captured
+                    .iter()
+                    .map(|t| (t.schema.clone(), t.table.clone()))
+                    .collect();
+                have.sort();
+                want.sort();
+                if have == want {
+                    tracing::info!("publication {name} already lists the captured tables");
+                    return Ok(());
+                }
                 format!("ALTER PUBLICATION {} SET TABLE {list}", quote(name))
             }
         };

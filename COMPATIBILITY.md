@@ -76,6 +76,36 @@ the data columns are what a consumer sees.
 
 29 of 29 scenarios pass.
 
+### PostgreSQL (logical replication, `pgoutput`)
+
+PostgreSQL 16.6 (`compose/postgres.yaml`), `publication.autocreate.mode=filtered`, each tool with its own
+slot and publication. The six shared scenarios plus 13 of PostgreSQL's own (`scenarios/postgres/`).
+
+| Scenario | Result | Records (Debezium / ekos-cdc) |
+| --- | --- | --- |
+| `basic-crud` | pass | 9 / 9 |
+| `filters` | pass | 6 / 6 |
+| `keys` | pass | 16 / 16 |
+| `pk-update` | pass | 8 / 8 |
+| `snapshot-1k` | pass | 1015 / 1015 |
+| `transactions` | pass | 59 / 59 |
+| `defaults` | pass | 5 / 5 |
+| `kill-streaming` | pass | 6012 / 6012 |
+| `large-transaction` | pass | 10002 / 10002 |
+| `messages` | pass | 6 / 6 |
+| `replica-identity` | pass | 22 / 22 |
+| `schema-change` | pass | 7 / 7 |
+| `toast` | pass | 9 / 9 |
+| `truncate` | pass | 10 / 10 |
+| `types-binary` | pass | 11 / 11 |
+| `types-modes` | pass | 5 / 5 |
+| `types-numeric` | pass | 11 / 11 |
+| `types-text` | pass | 9 / 9 |
+| `types-time` | pass | 11 / 11 |
+
+19 of 19 scenarios pass live; 18 of 18 in golden mode, which CI runs (`kill-streaming` is live only). Each tool's snapshot `lsn`, `sequence` and `txId` are its own slot's consistent point
+and its own snapshot transaction, so the comparison masks them on snapshot rows, as it masks snapshot times.
+
 ## Accepted differences
 
 None (`conformance/accepted-differences.yaml` is empty). The comparison normalises only what
@@ -163,3 +193,23 @@ about 64.25 s, so the row "behind the source" is the tool's own share. Records
 in the topic afterwards: Debezium 100000, ekos-cdc 100000
 (anything above the load would be at-least-once duplicates). One run each on a shared
 laptop-class host: expect run-to-run variation of tens of percent; SQL Server's capture job scans the log in batches (500 transactions, 10 scans, then a 5 s pause by default), so both tools wait for it: the times measure the capture job as much as the connector. Generating the load took 64.25 s in ekos-cdc's run and 81.08 s in Debezium's, so compare the time until all events are in Kafka, not the lag after the load.
+
+## Performance: PostgreSQL
+
+Host: AMD Ryzen 5 5600H (12 threads), PostgreSQL 16.6, Kafka and the tool on the same machine. Each tool
+ran alone on the same generated load (`cdc-conf perf --database postgres`), one run each.
+
+| Load | Measure | Debezium 3.7.1 (Kafka Connect) | ekos-cdc |
+| --- | --- | --- | --- |
+| 100,000 transactions of 1 row | all events in Kafka, from load start (s) | 154.5 | 154.4 |
+| | behind the source when the load ended (s) | 3.5 | 3.2 |
+| | peak memory (MiB) | 1109 | 20 |
+| 2,000 transactions of 100 rows | all events in Kafka, from load start (s) | 12.5 | 15.9 |
+| | events per second over that span | 16,033 | 12,613 |
+| | behind the source when the load ended (s) | 10.5 | 13.9 |
+| | peak memory (MiB) | 1488 | 1249 |
+
+With one row per transaction the commit rate of the database is the limit for both. With 100 rows per
+transaction ekos-cdc is about a fifth slower than Debezium and its memory rises with the backlog the Kafka
+producer queues; the connector itself holds one transaction at a time. Memory: Debezium's is the Kafka
+Connect container (JVM included), ekos-cdc's the process's resident set.

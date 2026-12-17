@@ -72,3 +72,21 @@ Everything else that reaches the topic is compared against Debezium by the confo
 - **Dates before 1582.** Debezium converts `datetimeoffset` values through Java's Julian calendar, so a
   value before the Gregorian reform comes out days off; ekos-cdc writes the proleptic Gregorian date the
   database holds.
+
+## PostgreSQL
+
+- **Plugin.** Only `plugin.name=pgoutput`, PostgreSQL's built-in plugin; `decoderbufs` is refused at start.
+- **Grants.** The capture user needs `REPLICATION`, `SELECT` on the captured tables, and — for
+  `publication.autocreate.mode=filtered` — `CREATE` on the database and ownership of (or membership in the
+  owner role of) the tables. `preflight` prints the statements.
+- **Take-over.** Keep Debezium's `slot.name` and `publication.name`, stop Debezium (`PUT
+  /connectors/<name>/stop`), then `ekos-cdc import --from-debezium` its offset (`GET
+  /connectors/<name>/offsets`). ekos-cdc resumes on Debezium's slot and skips what Debezium delivered: a
+  Debezium offset names the last change by LSN only (`lsn_proc`), and everything at or before it counts as
+  delivered, as Debezium's own position locator treats it. An existing publication that already lists the
+  captured tables is left alone, whoever owns it. Verified: Debezium snapshotted and streamed, was stopped,
+  three changes were made, and ekos-cdc emitted exactly those three.
+- **No schema history.** `pgoutput` sends each table's columns before its first change: there is nothing
+  to import, and the `schema.history.internal.*` keys are accepted and ignored, as Debezium ignores them.
+- **The slot holds WAL** while no connector reads it. Set `max_slot_wal_keep_size` (preflight warns when
+  it is `-1`), and drop the slot of a connector you retire.

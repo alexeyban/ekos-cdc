@@ -156,3 +156,29 @@ capture instance was created is absent from events until a second capture instan
 switches to it at its start LSN with an `ALTER` schema-change event.
 
 What is measured against Debezium, and the behaviours matched, are in [COMPATIBILITY.md](../COMPATIBILITY.md).
+
+## PostgreSQL
+
+`connector.class=io.debezium.connector.postgresql.PostgresConnector` (EKOS RFC 0307). The connector reads a
+logical replication slot with `pgoutput` through the replication protocol, in pure Rust (no native client).
+`wal_level=logical` is needed; `ekos-cdc preflight` checks it and everything else and prints the statements.
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `database.hostname`, `database.port`, `database.dbname` | —, 5432, — | |
+| `database.user`, `database.password` | — | A role with `REPLICATION` |
+| `database.sslmode` | `prefer` | `disable` and `prefer` (connects without TLS); others are refused for now |
+| `plugin.name` | `decoderbufs` | Must be `pgoutput` |
+| `slot.name` | `debezium` | Created at first start (with an exported snapshot when one is taken) |
+| `slot.drop.on.stop` | `false` | |
+| `publication.name` | `dbz_publication` | |
+| `publication.autocreate.mode` | `all_tables` | `all_tables` (needs a superuser), `filtered` (the captured tables; an existing publication is altered only when its tables differ), `no_tables`, `disabled` |
+| `table.include.list`, `table.exclude.list`, `schema.include.list`, `schema.exclude.list` | — | `schema.table` regular expressions, anchored, case-insensitive |
+| `column.include.list`, `column.exclude.list` | — | `schema.table.column` |
+| `message.key.columns` | — | `schema.table:col1,col2;…`, column names matched without regard to case |
+| `message.prefix.include.list`, `message.prefix.exclude.list` | — | Logical decoding messages (`pg_logical_emit_message`) on `<topic.prefix>.message` |
+| `snapshot.mode` | `initial` | `initial`, `initial_only`, `no_data`, `when_needed`, `never`, `always` |
+| `decimal.handling.mode`, `time.precision.mode`, `binary.handling.mode`, `interval.handling.mode` | `precise`, `adaptive`, `bytes`, `numeric` | Debezium's values; `NaN` and infinities in `numeric` are null in `precise` mode, as Debezium writes them |
+| `unavailable.value.placeholder` | `__debezium_unavailable_value` | An unchanged TOAST value when the replica identity is not `FULL` |
+| `skipped.operations` | `t` | `TRUNCATE` events are skipped unless `t` is removed (`none`) |
+| `status.update.interval.ms` | 10000 | Standby status updates: the slot is confirmed only to the last offset the pipeline stored |

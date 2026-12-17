@@ -336,7 +336,7 @@ pub fn print(checks: &[Check]) -> bool {
         println!("\nNothing to change.");
     } else {
         println!(
-            "\n-- DBA script (run as a DBA: SYSDBA on Oracle, sysadmin or db_owner on SQL Server; ekos-cdc changes nothing itself):"
+            "\n-- DBA script (run as a DBA: SYSDBA on Oracle, sysadmin or db_owner on SQL Server, a superuser on PostgreSQL; ekos-cdc changes nothing itself):"
         );
         let mut seen = std::collections::HashSet::new();
         for s in script {

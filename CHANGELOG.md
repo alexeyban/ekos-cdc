@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **PostgreSQL connector** (`io.debezium.connector.postgresql.PostgresConnector`, EKOS RFC 0307). It reads a
+  logical replication slot with `pgoutput` through the replication protocol (Supabase's `rust-postgres`
+  fork, pinned; spike P3.2 chose it over the ETL pipeline, whose events lack each change's LSN). The
+  snapshot is read inside the slot's exported snapshot; tables are compiled from each `RELATION` message,
+  so columns added, dropped or retyped while streaming decode right. Every replica identity, unchanged
+  TOAST (filled from a `FULL` old row, else the placeholder), `TRUNCATE`, logical decoding messages, and
+  Debezium's type map in every handling mode, with column defaults. 19 conformance scenarios identical to
+  Debezium 3.7.1 live (13 of PostgreSQL's own); `golden` mode in CI. `preflight` checks `wal_level`,
+  `REPLICATION`, slots, `max_slot_wal_keep_size`, publication rights, `SELECT` and each table's replica
+  identity; `import --from-debezium` takes over a Debezium connector's slot and offset.
+- The pipeline records the offset it stored last (`Metrics::offset_stored`), so a PostgreSQL slot is
+  confirmed only past what was stored (RFC 0307 §4).
 - **SQL Server connector** (`io.debezium.connector.sqlserver.SqlServerConnector`, EKOS RFC 0305). It reads
   SQL Server's CDC change tables in `direct` (Debezium 3.7's default) or `function` mode, with
   `database.names` (one offset and snapshot per database), the five `snapshot.isolation.mode` values with

@@ -1,7 +1,8 @@
 # ekos-cdc
 
 Change data capture in one Rust binary, with output a Debezium consumer cannot tell apart from
-Debezium's own. Connectors: Oracle through LogMiner, and SQL Server through its CDC change tables.
+Debezium's own. Connectors: Oracle through LogMiner, SQL Server through its CDC change tables, and
+PostgreSQL through logical replication (`pgoutput`).
 
 - **Drop-in for Debezium consumers.** Same topics, keys, envelope, logical types, tombstones, headers and
   schema-change events as Debezium 3.7.1.Final, checked event by event against Debezium itself.
@@ -12,7 +13,7 @@ Debezium's own. Connectors: Oracle through LogMiner, and SQL Server through its 
   resumes inside a transaction. Offsets use Debezium's keys, so you can move from Debezium and back.
 - **Part of EKOS** ([alexeyban/EKOS](https://github.com/alexeyban/EKOS)), useful without it. Design: EKOS
   RFC 0300 (architecture), RFC 0301 (conformance harness), RFC 0302 (Oracle connector), RFC 0305 (SQL
-  Server connector).
+  Server connector), RFC 0307 (PostgreSQL connector).
 
 ## Status
 
@@ -20,16 +21,19 @@ Debezium's own. Connectors: Oracle through LogMiner, and SQL Server through its 
 | --- | --- |
 | Oracle on LogMiner | v0.1: snapshot and streaming, CDB/PDB, 19c+ (tested on Oracle Database Free 23.26) |
 | SQL Server on CDC | snapshot (five isolation modes) and streaming, `direct` and `function` query modes, several databases, capture-instance switching; 2019 and 2022 (tested on SQL Server 2022 Developer); no native client |
-| Conformance | Oracle 17 of 17, SQL Server 29 of 29 scenarios identical to Debezium 3.7.1, event by event, no accepted differences: [COMPATIBILITY.md](COMPATIBILITY.md) |
+| PostgreSQL on `pgoutput` | snapshot in the slot's exported snapshot and streaming, the four replica identities, unchanged TOAST, `TRUNCATE`, logical decoding messages, columns added or retyped while streaming; 14 and later (tested on PostgreSQL 16.6); no native client |
+| Conformance | Oracle 17 of 17, SQL Server 29 of 29, PostgreSQL 19 of 19 scenarios identical to Debezium 3.7.1, event by event, no accepted differences: [COMPATIBILITY.md](COMPATIBILITY.md) |
 | End to end | AdventureWorks2022 on SQL Server into Kafka and Iceberg bronze, 68 of 68 tables reconciled row by row: [demo/adventureworks](demo/adventureworks/README.md) |
 | Performance | one run each, same host and load (100,000 transactions): all events in Kafka 13.2 s vs Debezium's 17.4 s; peak memory 178 MiB vs 952 MiB for the Kafka Connect container ([details](COMPATIBILITY.md#performance-oracle)) |
 | Sinks | stdout, file, Kafka, HTTP, and Iceberg (ekos-lakehouse bronze, idempotent by position: [configuration](docs/configuration.md#the-iceberg-sink-ekossinktypeiceberg)) |
-| Not yet | Oracle RAC (modelled, not tested), `lob.enabled=true`; SQL Server incremental snapshots, Entra ID logins; Avro / schema registry, transaction metadata topic; MySQL / PostgreSQL connectors |
+| Not yet | Oracle RAC (modelled, not tested), `lob.enabled=true`; SQL Server incremental snapshots, Entra ID logins; Avro / schema registry, transaction metadata topic; PostgreSQL partitions through the root, heartbeat action query, `all_tables` publications created by ekos-cdc (needs a superuser: untested); MySQL / MariaDB connectors |
 
 ## Quick start
 
 For SQL Server, skip step 1 and use `connector.class=io.debezium.connector.sqlserver.SqlServerConnector`
-with `database.names`; [the keys](docs/configuration.md#sql-server).
+with `database.names`; [the keys](docs/configuration.md#sql-server). For PostgreSQL, skip step 1 and use
+`connector.class=io.debezium.connector.postgresql.PostgresConnector` with `plugin.name=pgoutput`;
+[the keys](docs/configuration.md#postgresql).
 
 1. Install [Oracle Instant Client](https://www.oracle.com/database/technologies/instant-client.html)
    (Basic or Basic Light, 19 or later) and put it on `LD_LIBRARY_PATH`. ekos-cdc builds without it;
