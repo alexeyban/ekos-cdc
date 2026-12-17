@@ -44,11 +44,17 @@ pub async fn read_tables(
     let rows = c
         .query(
             "SELECT c.oid::int8, n.nspname::text, c.relname::text, c.relreplident::text, a.attname::text, \
-                    t.typname::text, a.atttypid::int8, a.atttypmod, a.attnotnull \
+                    t.typname::text, a.atttypid::int8, a.atttypmod, a.attnotnull, \
+                    CASE WHEN t.typcategory = 'A' THEN et.typname::text END, \
+                    (SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder) FROM pg_enum e \
+                      WHERE e.enumtypid = t.oid), \
+                    pg_get_expr(d.adbin, d.adrelid) \
              FROM pg_class c \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
              JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
              JOIN pg_type t ON t.oid = a.atttypid \
+             LEFT JOIN pg_type et ON et.oid = t.typelem \
+             LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum \
              WHERE c.relkind IN ('r', 'p') \
                AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
                AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%' \
@@ -72,6 +78,9 @@ pub async fn read_tables(
             type_oid: u32::try_from(r.get::<_, i64>(6)).unwrap_or(0),
             typmod: r.get(7),
             not_null: r.get(8),
+            element: r.get(9),
+            enum_labels: r.get::<_, Option<Vec<String>>>(10).unwrap_or_default(),
+            default_expr: r.get(11),
         });
     }
     let keys = c

@@ -1,0 +1,15 @@
+name: defaults
+description: Column defaults in the schema — literals of each kind, an expression and a sequence.
+databases: [postgres]
+tables: [DEF]
+setup:
+  postgres:
+    - >-
+      CREATE TABLE app.def (id serial PRIMARY KEY, i int NOT NULL DEFAULT 7, neg int DEFAULT -3, bi bigint DEFAULT 9000000000,
+      t text DEFAULT 'abc', v varchar(10) DEFAULT 'x''y', b boolean DEFAULT true, d numeric(6,2) DEFAULT 1.5,
+      f double precision DEFAULT 2.5, dt date DEFAULT '2026-01-02', ts timestamp DEFAULT now(), n int DEFAULT NULL)
+    - INSERT INTO app.def (i) VALUES (1)
+steps:
+  - session: a
+    sql: ["INSERT INTO def (i) VALUES (2)", COMMIT]
+expect: { events: 2 }

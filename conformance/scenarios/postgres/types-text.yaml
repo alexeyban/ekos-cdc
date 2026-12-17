@@ -1,0 +1,25 @@
+name: types-text
+description: Text, char padding, Unicode, uuid, json, jsonb, xml, bool and an enum type.
+databases: [postgres]
+tables: [TXT]
+setup:
+  postgres:
+    - DROP TYPE IF EXISTS app.mood CASCADE
+    - CREATE TYPE app.mood AS ENUM ('sad', 'ok', 'happy')
+    - >-
+      CREATE TABLE app.txt (id int PRIMARY KEY, t text, v varchar(20), c char(5), u uuid, j json, jb jsonb,
+      x xml, ok boolean, mood app.mood)
+    - >-
+      INSERT INTO app.txt VALUES (1, 'Zürich — "q" it''s 日本 😀', 'Ωμέγα ★', 'ab', '6f9619ff-8b86-d011-b42d-00c04fc964ff',
+      '{"a": [1, 2], "b": null}', '{"b": 1, "a": "x"}', '<r a="1">x</r>', true, 'happy')
+    - INSERT INTO app.txt VALUES (2, '', '', '', NULL, '[]', '{}', '', false, 'sad')
+    - INSERT INTO app.txt (id) VALUES (3)
+steps:
+  - session: a
+    sql:
+      - "INSERT INTO txt VALUES (11, E'tab\\tnewline\\nend \\\\ backslash', 'a''b', 'xyz', gen_random_uuid(), '{\"k\": \"v\"}', '[1, \"two\", {\"three\": 3}]', '<a/>', false, 'ok')"
+      - INSERT INTO txt (id, t) VALUES (12, repeat('x', 3000))
+      - COMMIT
+  - session: a
+    sql: ["UPDATE txt SET v = 'v''2', mood = 'sad', jb = '{\"z\": true}' WHERE id = 11", COMMIT]
+expect: { events: 6 }

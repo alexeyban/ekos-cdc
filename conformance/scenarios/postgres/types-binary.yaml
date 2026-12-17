@@ -1,0 +1,24 @@
+name: types-binary
+description: bytea, bit strings and arrays.
+databases: [postgres]
+tables: [BIN]
+setup:
+  postgres:
+    - >-
+      CREATE TABLE app.bin (id int PRIMARY KEY, b bytea, bit1 bit(1), bit8 bit(8), vb varbit(16),
+      ai int[], at text[], an numeric(5,2)[])
+    - >-
+      INSERT INTO app.bin VALUES (1, '\x00ff10ab', B'1', B'10101010', B'101', '{1,2,NULL}', '{"a","b c",NULL}', '{1.5,2.25}')
+    - INSERT INTO app.bin VALUES (2, '', B'0', B'00000000', B'', '{}', '{}', '{}')
+    - INSERT INTO app.bin (id) VALUES (3)
+steps:
+  - session: a
+    sql:
+      - "INSERT INTO bin VALUES (11, '\\xdeadbeef', B'1', B'11110000', B'1111000011110000', '{7}', '{\"x\"}', '{0.01}')"
+      - INSERT INTO bin (id) VALUES (12)
+      - COMMIT
+  - session: a
+    sql: ["UPDATE bin SET b = '\\x01', ai = '{3,4}' WHERE id = 11", COMMIT]
+  - session: a
+    sql: ["DELETE FROM bin WHERE id = 12", COMMIT]
+expect: { events: 8 }

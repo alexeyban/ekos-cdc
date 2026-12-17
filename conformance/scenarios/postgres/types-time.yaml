@@ -1,0 +1,32 @@
+name: types-time
+description: Dates, times and timestamps at each precision, with time zones, intervals and infinities.
+databases: [postgres]
+tables: [TM]
+setup:
+  postgres:
+    - >-
+      CREATE TABLE app.tm (id int PRIMARY KEY, d date, t0 time(0), t3 time(3), t6 time, ttz timetz,
+      ts0 timestamp(0), ts3 timestamp(3), ts6 timestamp, tstz timestamptz, tstz3 timestamptz(3), iv interval)
+    - >-
+      INSERT INTO app.tm VALUES (1, '2026-12-15', '10:11:12', '10:11:12.123', '10:11:12.123456', '10:11:12.5+05:30',
+      '2026-12-15 10:11:12', '2026-12-15 10:11:12.123', '2026-12-15 10:11:12.123456', '2026-12-15 10:11:12.123456+05:30',
+      '2026-12-15 10:11:12.1+00', '1 year 2 months 3 days 04:05:06.789')
+    - >-
+      INSERT INTO app.tm VALUES (2, '1969-07-20', '00:00:00', '23:59:59.999', '24:00:00', '00:00:00-08',
+      '1900-01-01 00:00:00', '1969-12-31 23:59:59.999', '0001-01-01 00:00:00', '1970-01-01 00:00:00+00',
+      '2000-02-29 12:00:00.5-03', '-1 day -00:00:01')
+    - INSERT INTO app.tm (id) VALUES (3)
+    - INSERT INTO app.tm (id, d, ts6, tstz) VALUES (4, 'infinity', '-infinity', 'infinity')
+    - INSERT INTO app.tm (id, d, ts0, ts3, ts6, tstz, tstz3) VALUES (5, '-infinity', 'infinity', '-infinity', 'infinity', '-infinity', 'infinity')
+steps:
+  - session: a
+    sql:
+      - >-
+        INSERT INTO tm VALUES (11, '2026-12-16', '23:59:59', '00:00:00.001', '12:00:00.000001', '23:00:00+00',
+        '2026-12-16 00:00:00', '2026-12-16 00:00:00.5', '2026-12-16 00:00:00.000001', '2026-12-16 00:00:00-07',
+        '2026-12-16 00:00:00.999+00', '00:00:00.000001')
+      - INSERT INTO tm (id) VALUES (12)
+      - COMMIT
+  - session: a
+    sql: ["UPDATE tm SET d = '2000-01-01', ts6 = NULL, iv = '1 mon' WHERE id = 11", COMMIT]
+expect: { events: 8 }

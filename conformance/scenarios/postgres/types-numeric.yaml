@@ -1,0 +1,23 @@
+name: types-numeric
+description: PostgreSQL's numeric types through the snapshot and streaming, with NaN, infinities and money.
+databases: [postgres]
+tables: [NUM]
+setup:
+  postgres:
+    - >-
+      CREATE TABLE app.num (id int PRIMARY KEY, s smallint, i int, b bigint, d12_4 numeric(12,4),
+      d5_2 numeric(5,2), nany numeric, r real, dp double precision, m money, nn int NOT NULL DEFAULT 7)
+    - INSERT INTO app.num VALUES (1, 12, 123456789, 1234567890123456789, 12345678.1234, 123.45, 3.25, 1.5, 3.141592653589793, 12.34, 1)
+    - INSERT INTO app.num VALUES (2, -32768, -2147483648, -9223372036854775808, -0.0001, -0.01, -100, -1.25e-30, -2.25e100, -5.5, 2)
+    - INSERT INTO app.num (id) VALUES (3)
+    - INSERT INTO app.num VALUES (4, 0, 0, 0, 0, 0, 'NaN', 'NaN', 'Infinity', 0, 4)
+steps:
+  - session: a
+    sql:
+      - INSERT INTO num VALUES (11, 32767, 2147483647, 9223372036854775807, 99999999.9999, 999.99, 12345678901234567890.123456789, 3.4e38, -1.7e308, 92233720368547758.07, 11)
+      - INSERT INTO num VALUES (12, -1, -1, -1, -1, -1, '-Infinity'::numeric, '-Infinity', '-Infinity', -0.01, 12)
+      - INSERT INTO num (id) VALUES (13)
+      - COMMIT
+  - session: a
+    sql: ["UPDATE num SET nany = 100, d12_4 = 1.5, r = 7 WHERE id = 11", COMMIT]
+expect: { events: 8 }
