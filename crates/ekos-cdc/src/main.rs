@@ -311,6 +311,24 @@ fn main() -> Result<()> {
                 );
                 return Ok(());
             }
+            if source_of(&c)? == Source::Postgres {
+                // pgoutput sends each relation's columns: there is no schema history to seed. The
+                // offset's fields are Debezium's own (RFC 0307 §5); keep Debezium's slot.name so the
+                // slot it confirmed is the one ekos-cdc resumes.
+                if offset.get("lsn").is_none() {
+                    bail!("not a Debezium PostgreSQL offset (no `lsn`)");
+                }
+                let p = cdc_connector_postgres::offset::Position::from_json(&offset)?;
+                let stored = p.to_json();
+                FileOffsetStore::new(offset_path(&c)?, &prefix).store(&stored)?;
+                println!("imported offset: {}", serde_json::to_string(&stored)?);
+                println!(
+                    "resumes after commit LSN {} on slot {}",
+                    cdc_connector_postgres::lsn::Lsn(p.confirmed.0),
+                    c.str_or("slot.name", "debezium")?
+                );
+                return Ok(());
+            }
             if offset.get("scn").is_none() {
                 bail!("not a Debezium Oracle offset (no `scn`)");
             }

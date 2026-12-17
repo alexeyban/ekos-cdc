@@ -1,0 +1,20 @@
+name: schema-change
+description: Columns added, dropped and retyped while streaming; rows before and after each change.
+databases: [postgres]
+config: { snapshot.mode: no_data }
+tables: [SC]
+setup:
+  postgres:
+    - CREATE TABLE app.sc (id int PRIMARY KEY, a int, b varchar(10))
+steps:
+  - session: a
+    sql: ["INSERT INTO sc VALUES (1, 1, 'one')", COMMIT]
+  - admin: ALTER TABLE app.sc ADD COLUMN c numeric(6,2) DEFAULT 1.25
+  - session: a
+    sql: ["INSERT INTO sc VALUES (2, 2, 'two', 2.5)", "UPDATE sc SET b = 'uno' WHERE id = 1", COMMIT]
+  - admin: ALTER TABLE app.sc DROP COLUMN a
+  - session: a
+    sql: ["INSERT INTO sc (id, b) VALUES (3, 'three')", COMMIT]
+  - admin: ALTER TABLE app.sc ALTER COLUMN b TYPE text
+  - session: a
+    sql: ["INSERT INTO sc (id, b, c) VALUES (4, 'four', 4)", COMMIT]

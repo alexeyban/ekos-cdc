@@ -1,0 +1,28 @@
+name: replica-identity
+description: Before images under each replica identity — DEFAULT, FULL, USING INDEX, NOTHING.
+databases: [postgres]
+tables: [RI_DEFAULT, RI_FULL, RI_INDEX, RI_NOTHING]
+setup:
+  postgres:
+    - CREATE TABLE app.ri_default (id int PRIMARY KEY, code varchar(10), v varchar(20))
+    - CREATE TABLE app.ri_full (id int PRIMARY KEY, code varchar(10), v varchar(20))
+    - ALTER TABLE app.ri_full REPLICA IDENTITY FULL
+    - CREATE TABLE app.ri_index (id int PRIMARY KEY, code varchar(10) NOT NULL, v varchar(20))
+    - CREATE UNIQUE INDEX ri_index_code ON app.ri_index (code)
+    - ALTER TABLE app.ri_index REPLICA IDENTITY USING INDEX ri_index_code
+    - CREATE TABLE app.ri_nothing (id int PRIMARY KEY, v varchar(20))
+    - ALTER TABLE app.ri_nothing REPLICA IDENTITY NOTHING
+    - INSERT INTO app.ri_default VALUES (1, 'a', 'seed'), (2, 'b', 'seed')
+    - INSERT INTO app.ri_full VALUES (1, 'a', 'seed'), (2, 'b', 'seed')
+    - INSERT INTO app.ri_index VALUES (1, 'a', 'seed'), (2, 'b', 'seed')
+steps:
+  - session: a
+    sql:
+      - UPDATE ri_default SET v = 'changed' WHERE id = 1
+      - UPDATE ri_full SET v = 'changed' WHERE id = 1
+      - UPDATE ri_index SET v = 'changed' WHERE id = 1
+      - UPDATE ri_index SET code = 'z' WHERE id = 2
+      - INSERT INTO ri_nothing VALUES (1, 'only inserts')
+      - COMMIT
+  - session: a
+    sql: [DELETE FROM ri_default WHERE id = 2, DELETE FROM ri_full WHERE id = 2, DELETE FROM ri_index WHERE id = 1, COMMIT]

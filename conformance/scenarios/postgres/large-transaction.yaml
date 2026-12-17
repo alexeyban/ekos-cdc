@@ -1,0 +1,12 @@
+name: large-transaction
+description: 5,000 inserts and 5,000 updates in one transaction (several connector batches).
+databases: [postgres]
+config: { snapshot.mode: no_data }
+tables: [BIGTX]
+setup:
+  postgres:
+    - CREATE TABLE app.bigtx (id int PRIMARY KEY, v int)
+steps:
+  - session: a
+    sql: ["INSERT INTO bigtx SELECT i, i FROM generate_series(1, 5000) i", "UPDATE bigtx SET v = v + 1", COMMIT]
+expect: { events: 10000 }

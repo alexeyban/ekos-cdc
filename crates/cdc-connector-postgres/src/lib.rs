@@ -7,6 +7,7 @@
 pub mod catalog;
 pub mod connector;
 pub mod lsn;
+pub mod message;
 pub mod offset;
 pub mod preflight;
 pub mod types;
@@ -103,6 +104,7 @@ pub struct PostgresConfig {
     pub include_list: Vec<String>,
     pub status_update_interval_ms: u64,
     pub offset_mid_transaction: bool,
+    pub message_prefixes: message::PrefixFilter,
 }
 
 impl PostgresConfig {
@@ -164,6 +166,10 @@ impl PostgresConfig {
             key_columns: types::KeyColumns::parse(&c.str_or("message.key.columns", "")?)?,
             include_list: c.list("table.include.list")?,
             status_update_interval_ms: c.u64_or("status.update.interval.ms", 10_000)?,
+            message_prefixes: message::PrefixFilter::new(
+                &c.list("message.prefix.include.list")?,
+                &c.list("message.prefix.exclude.list")?,
+            )?,
             offset_mid_transaction: c.bool_or(
                 "ekos.offset.mid.transaction",
                 c.str_or("ekos.sink.type", "stdout")? != "iceberg",
@@ -279,6 +285,8 @@ pub fn classify(key: &str) -> Option<KeyClass> {
         "skipped.operations",
         "unavailable.value.placeholder",
         "status.update.interval.ms",
+        "message.prefix.include.list",
+        "message.prefix.exclude.list",
         "offset.flush.interval.ms",
         "key.converter.schemas.enable",
         "value.converter.schemas.enable",

@@ -1,0 +1,18 @@
+name: truncate
+description: TRUNCATE of one table and of two at once, with truncates not skipped.
+databases: [postgres]
+config: { skipped.operations: none }
+tables: [TR1, TR2]
+setup:
+  postgres:
+    - CREATE TABLE app.tr1 (id int PRIMARY KEY, v varchar(10))
+    - CREATE TABLE app.tr2 (id int PRIMARY KEY, v varchar(10))
+    - INSERT INTO app.tr1 VALUES (1, 'a')
+    - INSERT INTO app.tr2 VALUES (1, 'b')
+steps:
+  - session: a
+    sql: ["TRUNCATE tr1", COMMIT]
+  - session: a
+    sql: ["INSERT INTO tr1 VALUES (2, 'c')", "INSERT INTO tr2 VALUES (2, 'd')", COMMIT]
+  - session: a
+    sql: ["TRUNCATE tr1, tr2", COMMIT]

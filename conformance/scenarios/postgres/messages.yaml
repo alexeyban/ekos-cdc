@@ -1,0 +1,14 @@
+name: messages
+description: pg_logical_emit_message, transactional and not, between row changes.
+databases: [postgres]
+config: { snapshot.mode: no_data }
+tables: [MSG]
+setup:
+  postgres:
+    - CREATE TABLE app.msg (id int PRIMARY KEY)
+steps:
+  - session: a
+    sql: ["INSERT INTO msg VALUES (1)", "SELECT pg_logical_emit_message(true, 'ekos', 'in a transaction')", COMMIT]
+  - admin: SELECT pg_logical_emit_message(false, 'ekos', 'outside')
+  - session: a
+    sql: ["INSERT INTO msg VALUES (2)", COMMIT]

@@ -65,6 +65,8 @@ pub struct Connector {
     compiled: HashMap<TableId, Compiled>,
     /// `pgoutput` relation id → table, with the relation's column names in its order.
     relations: HashMap<u32, (TableId, Vec<String>)>,
+    /// Type OID → (name, array element name, enum labels), read on demand.
+    type_names: HashMap<u32, (String, Option<String>, Vec<String>)>,
     /// The end of the last transaction that emitted an event: the head of Debezium's `sequence` (its
     /// "last commit LSN"); `None` before the first one this run.
     last_end: Option<Lsn>,
@@ -72,6 +74,8 @@ pub struct Connector {
     confirm_end: Lsn,
     /// Whether the current transaction emitted an event.
     emitted: bool,
+    /// The last transaction's commit time (µs): a message outside a transaction carries it.
+    last_ts_us: i64,
 }
 
 impl Connector {
@@ -100,9 +104,11 @@ impl Connector {
             tables,
             compiled: HashMap::new(),
             relations: HashMap::new(),
+            type_names: HashMap::new(),
             last_end: None,
             confirm_end: Lsn::ZERO,
             emitted: false,
+            last_ts_us: 0,
         })
     }
 
@@ -133,8 +139,14 @@ impl Connector {
             .tables
             .get(id)
             .ok_or_else(|| anyhow!("table {}.{} is not in the catalog", id.schema, id.table))?;
-        let cols: Vec<PgColumn> = t
-            .columns
+        let (cols, key) = (t.columns.clone(), t.key.clone());
+        self.compile_columns(id, cols, key);
+        Ok(())
+    }
+
+    /// `all` in the order tuples carry them; the emitted columns are those the filters keep.
+    fn compile_columns(&mut self, id: &TableId, all: Vec<PgColumn>, catalog_key: Vec<String>) {
+        let cols: Vec<PgColumn> = all
             .iter()
             .filter(|c| self.filters.column(&id.schema, &id.table, &c.name))
             .cloned()
@@ -150,7 +162,10 @@ impl Connector {
                         .map_or_else(|| n.clone(), |c| c.name.clone())
                 })
                 .collect(),
-            None => t.key.clone(),
+            None => catalog_key
+                .into_iter()
+                .filter(|k| cols.iter().any(|c| &c.name == k))
+                .collect(),
         };
         let def = TableDef {
             id: id.clone(),
@@ -164,20 +179,71 @@ impl Connector {
             key,
         };
         let prepared = self.builder.prepare(&def);
-        let slots = t
-            .columns
+        let slots = all
             .iter()
             .map(|c| cols.iter().position(|x| x.name == c.name))
             .collect();
-        self.compiled.insert(
-            id.clone(),
-            Compiled {
-                prepared,
-                cols,
-                slots,
-            },
-        );
+        self.compiled.insert(id.clone(), Compiled { prepared, cols, slots });
+    }
+
+    /// A table as a `RELATION` message describes it: the message's columns, types and modifiers in its
+    /// order (the tuples that follow are in that order, whatever DDL ran since); the catalog adds only
+    /// what the message lacks — nullability, defaults, enum labels — matched by name.
+    async fn compile_relation(&mut self, id: &TableId, rel_cols: &[(String, u32, i32)]) -> Result<()> {
+        let mut cols = Vec::with_capacity(rel_cols.len());
+        for (name, oid, typmod) in rel_cols {
+            let known = self
+                .tables
+                .get(id)
+                .and_then(|t| t.columns.iter().find(|c| &c.name == name))
+                .filter(|c| c.type_oid == *oid)
+                .cloned();
+            let col = match known {
+                Some(mut c) => {
+                    c.typmod = *typmod;
+                    c
+                }
+                None => {
+                    let (type_name, element, enum_labels) = self.type_name(*oid).await?;
+                    PgColumn {
+                        name: name.clone(),
+                        type_name,
+                        type_oid: *oid,
+                        typmod: *typmod,
+                        element,
+                        enum_labels,
+                        ..Default::default()
+                    }
+                }
+            };
+            cols.push(col);
+        }
+        let catalog_key = self.tables.get(id).map(|t| t.key.clone()).unwrap_or_default();
+        self.compile_columns(id, cols, catalog_key);
         Ok(())
+    }
+
+    async fn type_name(&mut self, oid: u32) -> Result<(String, Option<String>, Vec<String>)> {
+        if let Some(t) = self.type_names.get(&oid) {
+            return Ok(t.clone());
+        }
+        let r = self
+            .client
+            .query_one(
+                "SELECT t.typname::text, CASE WHEN t.typcategory = 'A' THEN et.typname::text END, \
+                        (SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder) FROM pg_enum e \
+                          WHERE e.enumtypid = t.oid) \
+                 FROM pg_type t LEFT JOIN pg_type et ON et.oid = t.typelem WHERE t.oid = $1::int8::oid",
+                &[&i64::from(oid)],
+            )
+            .await?;
+        let t = (
+            r.get::<_, String>(0),
+            r.get::<_, Option<String>>(1),
+            r.get::<_, Option<Vec<String>>>(2).unwrap_or_default(),
+        );
+        self.type_names.insert(oid, t.clone());
+        Ok(t)
     }
 
     pub async fn run(&mut self, offset: Option<Json>) -> Result<()> {
@@ -488,7 +554,7 @@ impl Connector {
         resume: Option<Position>,
     ) -> Result<()> {
         let sql = format!(
-            "START_REPLICATION SLOT {} LOGICAL {start} (\"proto_version\" '1', \"publication_names\" '{}')",
+            "START_REPLICATION SLOT {} LOGICAL {start} (\"proto_version\" '1', \"publication_names\" '{}', \"messages\" 'true')",
             quote(&self.cfg.slot),
             self.cfg.publication.replace('\'', "''")
         );
@@ -578,10 +644,11 @@ impl Connector {
         match m {
             M::Begin(b) => {
                 self.emitted = false;
+                self.last_ts_us = b.timestamp() + PG_EPOCH_US;
                 *cur = Some(Tx {
                     commit: Lsn(b.final_lsn()),
                     xid: i64::from(b.xid()),
-                    ts_us: b.timestamp() + PG_EPOCH_US,
+                    ts_us: self.last_ts_us,
                 });
             }
             M::Commit(c) => {
@@ -615,21 +682,29 @@ impl Connector {
                     r.namespace().context("relation namespace")?,
                     r.name().context("relation name")?,
                 );
-                let names: Vec<String> = r
-                    .columns()
-                    .iter()
-                    .map(|c| c.name().map(str::to_string))
-                    .collect::<Result<_, _>>()?;
-                let known = self.tables.get(&id).is_some_and(|t| {
-                    t.columns.iter().map(|c| &c.name).eq(names.iter())
+                let mut rel_cols = Vec::new();
+                for c in r.columns() {
+                    rel_cols.push((
+                        c.name().context("relation column")?.to_string(),
+                        u32::try_from(c.type_id()).unwrap_or(0),
+                        c.type_modifier(),
+                    ));
+                }
+                // A table created, or a column added or retyped, since the catalog was read: read it
+                // again for what the message lacks (a column's default, nullability). The message's
+                // own columns stay the authority for decoding.
+                let current = self.tables.get(&id).is_some_and(|t| {
+                    rel_cols.iter().all(|(n, oid, _)| {
+                        t.columns.iter().any(|c| &c.name == n && c.type_oid == *oid)
+                    })
                 });
-                if !known {
-                    // A table added or altered since the catalog was read.
+                if !current {
                     self.tables = catalog::read_tables(&self.client, &self.cfg.endpoint.dbname).await?;
                 }
                 if self.filters.table(&id.schema, &id.table) && self.tables.contains_key(&id) {
-                    self.compile(&id)?;
+                    self.compile_relation(&id, &rel_cols).await?;
                 }
+                let names = rel_cols.into_iter().map(|(n, _, _)| n).collect();
                 self.relations.insert(r.rel_id(), (id, names));
             }
             M::Insert(i) => {
@@ -645,6 +720,15 @@ impl Connector {
                 let before = d.old_tuple().or(d.key_tuple());
                 self.change(d.rel_id(), Op::Delete, before, None, at, cur, batch, resume)
                     .await?;
+            }
+            M::Truncate(t) => {
+                for rel in t.rel_ids() {
+                    self.change(*rel, Op::Truncate, None, None, at, cur, batch, resume)
+                        .await?;
+                }
+            }
+            M::Message(m) => {
+                self.logical_message(m, at, cur, batch, resume).await?;
             }
             _ => {}
         }
@@ -677,14 +761,23 @@ impl Connector {
             return Ok(());
         }
         let c = &self.compiled[&id];
-        let decode = |t: &Tuple| -> Result<Vec<Json>> {
+        // An old tuple of `REPLICA IDENTITY USING INDEX` / `DEFAULT` carries only the identity's
+        // columns: a NOT NULL column it leaves out is the type's zero, as Debezium writes it (recorded,
+        // `replica-identity`: the primary key missing from a unique-index identity is `0`).
+        let decode = |t: &Tuple, old: bool, from: Option<&Vec<Json>>| -> Result<Vec<Json>> {
             let mut out = vec![Json::Null; c.cols.len()];
             for (pos, d) in t.tuple_data().iter().enumerate() {
                 let Some(Some(i)) = c.slots.get(pos) else { continue };
                 let col = &c.cols[*i];
                 out[*i] = match d {
+                    TupleData::Null if old && col.not_null => zero(col),
                     TupleData::Null => Json::Null,
-                    TupleData::UnchangedToast => self.placeholder(col),
+                    // Unchanged TOAST: the old row's value when the identity is FULL, else the
+                    // placeholder (recorded, `toast`).
+                    TupleData::UnchangedToast => match from.and_then(|b| b.get(*i)) {
+                        Some(v) if !v.is_null() => v.clone(),
+                        _ => self.placeholder(col),
+                    },
                     TupleData::Text(b) => {
                         col.value(Some(std::str::from_utf8(b)?), &self.cfg.modes)?
                     }
@@ -694,11 +787,11 @@ impl Connector {
             Ok(out)
         };
         let before = match before {
-            Some(t) => Some(decode(t)?),
+            Some(t) => Some(decode(t, true, None)?),
             None => None,
         };
         let after = match after {
-            Some(t) => Some(decode(t)?),
+            Some(t) => Some(decode(t, false, before.as_ref())?),
             None => None,
         };
         let (ms, us, ns) = (tx.ts_us / 1000, tx.ts_us, tx.ts_us * 1000);
@@ -741,6 +834,69 @@ impl Connector {
         Ok(())
     }
 
+    /// A logical decoding message (`pg_logical_emit_message`): Debezium's message event on
+    /// `<prefix>.message`. Outside a transaction it is a unit of its own: it moves the last-commit LSN
+    /// to its position and carries the last transaction's commit time and no `txId` (recorded,
+    /// `messages`).
+    async fn logical_message(
+        &mut self,
+        m: &postgres_replication::protocol::MessageBody,
+        at: Lsn,
+        cur: &Option<Tx>,
+        batch: &mut Vec<OutRecord>,
+        resume: Option<Position>,
+    ) -> Result<()> {
+        let transactional = m.flags() & 1 == 1;
+        let prefix = m.prefix().context("message prefix")?.to_string();
+        if !self.cfg.message_prefixes.admits(&prefix) {
+            return Ok(());
+        }
+        let (xid, ts_us) = match (transactional, cur) {
+            (true, Some(tx)) => {
+                if resume.is_some_and(|p| p.delivered(tx.commit, at)) {
+                    return Ok(());
+                }
+                (Some(tx.xid), tx.ts_us)
+            }
+            _ => {
+                if resume.is_some_and(|p| at <= p.lsn_proc) {
+                    return Ok(());
+                }
+                self.last_end = Some(at);
+                (None, self.last_ts_us)
+            }
+        };
+        let id = TableId::new(&self.cfg.endpoint.dbname, "", "");
+        let mut source = self.source(&id, (ts_us / 1000, ts_us, ts_us * 1000), "false", self.last_end, at, 0);
+        source["txId"] = json!(xid);
+        batch.push(crate::message::record(
+            &self.cfg,
+            &prefix,
+            m.content(),
+            source,
+            cdc_core::envelope::now().0,
+        ));
+        if transactional {
+            self.emitted = true;
+        } else {
+            let p = Position {
+                lsn_proc: at,
+                lsn_commit: at,
+                tx_final: at,
+                confirmed: self.confirm_end,
+                tx_id: None,
+                ts_usec: ts_us,
+                snapshot_completed: true,
+            };
+            self.send(SourceMsg::Records {
+                records: std::mem::take(batch),
+                offset: Some(p.to_json()),
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     /// An unchanged TOAST value: `unavailable.value.placeholder`, in the column's type.
     fn placeholder(&self, col: &PgColumn) -> Json {
         let p = &self.cfg.modes.placeholder;
@@ -751,20 +907,31 @@ impl Connector {
     }
 }
 
-/// A snapshot row's `source.snapshot`, in Debezium's precedence: the snapshot's first row, its last,
-/// a table's last, a table's first, any other (a one-row table between others is
-/// `last_in_data_collection`, as recorded).
+/// A snapshot row's `source.snapshot`, in Debezium's precedence: the snapshot's last row, its first,
+/// a table's last, a table's first, any other (recorded: a one-row snapshot is `last`, a one-row
+/// table between others `last_in_data_collection`).
 pub fn marker(first: bool, last: bool, first_in_table: bool, last_in_table: bool) -> &'static str {
-    if first {
-        "first"
-    } else if last {
+    if last {
         "last"
+    } else if first {
+        "first"
     } else if last_in_table {
         "last_in_data_collection"
     } else if first_in_table {
         "first_in_data_collection"
     } else {
         "true"
+    }
+}
+
+/// The value Debezium writes for a NOT NULL column an old tuple left out.
+fn zero(col: &PgColumn) -> Json {
+    match col.kind() {
+        Kind::Int16 | Kind::Int32 | Kind::Int64 => json!(0),
+        Kind::Float32 | Kind::Float64 => json!(0.0),
+        Kind::Bool | Kind::Bit => json!(false),
+        Kind::Text | Kind::Uuid | Kind::Json | Kind::Xml | Kind::Enum | Kind::Other => json!(""),
+        _ => Json::Null,
     }
 }
 
@@ -776,4 +943,18 @@ pub fn quote(name: &str) -> String {
 /// Whether the replica identity gives a delete's or an update's old values beyond the key.
 pub fn full_before(r: ReplicaIdentity) -> bool {
     r == ReplicaIdentity::Full
+}
+
+#[cfg(test)]
+mod tests {
+    use super::marker;
+
+    #[test]
+    fn snapshot_markers_in_debezium_precedence() {
+        assert_eq!(marker(true, true, true, true), "last");
+        assert_eq!(marker(true, false, true, false), "first");
+        assert_eq!(marker(false, false, true, true), "last_in_data_collection");
+        assert_eq!(marker(false, false, true, false), "first_in_data_collection");
+        assert_eq!(marker(false, false, false, false), "true");
+    }
 }

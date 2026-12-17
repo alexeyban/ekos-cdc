@@ -1,0 +1,22 @@
+name: toast
+description: An update that leaves an out-of-line (TOAST) column unchanged, under DEFAULT and FULL identity.
+databases: [postgres]
+tables: [TOASTY, TOASTY_FULL]
+setup:
+  postgres:
+    - CREATE TABLE app.toasty (id int PRIMARY KEY, n int, big text, bb bytea)
+    - ALTER TABLE app.toasty ALTER COLUMN big SET STORAGE EXTERNAL
+    - ALTER TABLE app.toasty ALTER COLUMN bb SET STORAGE EXTERNAL
+    - CREATE TABLE app.toasty_full (id int PRIMARY KEY, n int, big text)
+    - ALTER TABLE app.toasty_full ALTER COLUMN big SET STORAGE EXTERNAL
+    - ALTER TABLE app.toasty_full REPLICA IDENTITY FULL
+steps:
+  - session: a
+    sql:
+      - INSERT INTO toasty SELECT 1, 0, string_agg(md5(i::text), ''), decode(string_agg(md5(i::text), ''), 'hex') FROM generate_series(1, 400) i
+      - INSERT INTO toasty_full SELECT 1, 0, string_agg(md5(i::text), '') FROM generate_series(1, 400) i
+      - COMMIT
+  - session: a
+    sql: ["UPDATE toasty SET n = 1 WHERE id = 1", "UPDATE toasty_full SET n = 1 WHERE id = 1", COMMIT]
+  - session: a
+    sql: [DELETE FROM toasty WHERE id = 1, COMMIT]
