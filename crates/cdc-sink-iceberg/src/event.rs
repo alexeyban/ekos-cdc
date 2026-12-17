@@ -87,6 +87,8 @@ pub struct Event {
 /// - Oracle: the commit SCN and `txId`; a snapshot row, the snapshot SCN.
 /// - SQL Server: the commit LSN, which is also the transaction (one commit LSN per transaction); a
 ///   snapshot row, the snapshot's LSN. The LSN's 10 bytes order as a number.
+/// - PostgreSQL: the `sequence` head (the previous emitted transaction's end) and `txId`; a snapshot
+///   row, the slot's consistent point.
 fn position(topic: &str, src: &Json, snapshot: bool) -> Result<(String, u128, String)> {
     let text = |k: &str| match &src[k] {
         Json::String(x) => x.clone(),
@@ -102,6 +104,25 @@ fn position(topic: &str, src: &Json, snapshot: bool) -> Result<(String, u128, St
         let commit = u128::from_str_radix(&hex, 16)
             .map_err(|_| anyhow!("{topic}: commit_lsn `{c}` is not an LSN"))?;
         return Ok((c.clone(), commit, c));
+    }
+    if src["connector"] == "postgresql" {
+        // EKOS RFC 0307: no commit LSN in the source block. The `sequence` head is the end of the
+        // previous emitted transaction: distinct per emitted transaction and rising in commit order
+        // (pgoutput streams in commit order). It is null only for the first transaction a fresh
+        // stream emits, which orders after the snapshot (0) as 1.
+        if snapshot {
+            return Ok((text("lsn"), 0, String::new()));
+        }
+        let head = serde_json::from_str::<Json>(&text("sequence"))
+            .ok()
+            .and_then(|s| s.get(0).and_then(Json::as_str).map(String::from));
+        let commit: u128 = match &head {
+            Some(h) => h
+                .parse()
+                .map_err(|_| anyhow!("{topic}: sequence head `{h}` is not an LSN"))?,
+            None => 1,
+        };
+        return Ok((commit.to_string(), commit, text("txId")));
     }
     if snapshot {
         return Ok((text("scn"), 0, String::new()));
@@ -273,6 +294,28 @@ mod tests {
             (r.op, r.lsn.as_str(), r.commit),
             ("load", "0000002b:00000530:0001", 0)
         );
+    }
+
+    #[test]
+    fn postgres_positions_are_sequence_heads() {
+        let first = json!({"connector": "postgresql", "schema": "app", "table": "t", "snapshot": "false",
+            "sequence": "[null,\"300\"]", "txId": 7, "lsn": 300});
+        let a = Event::parse(&record("c", Json::Null, json!({"id": 1}), first))
+            .unwrap()
+            .unwrap();
+        assert_eq!((a.commit, a.tx.as_str()), (1, "7"));
+        let next = json!({"connector": "postgresql", "schema": "app", "table": "t", "snapshot": "false",
+            "sequence": "[\"420\",\"480\"]", "txId": 8, "lsn": 480});
+        let b = Event::parse(&record("u", Json::Null, json!({"id": 1}), next))
+            .unwrap()
+            .unwrap();
+        assert_eq!((b.commit, b.lsn.as_str(), b.tx.as_str()), (420, "420", "8"));
+        let snap = json!({"connector": "postgresql", "schema": "app", "table": "t", "snapshot": "first",
+            "sequence": "[null,\"200\"]", "txId": 5, "lsn": 200});
+        let r = Event::parse(&record("r", Json::Null, json!({"id": 2}), snap))
+            .unwrap()
+            .unwrap();
+        assert_eq!((r.op, r.lsn.as_str(), r.commit), ("load", "200", 0));
     }
 
     #[test]
