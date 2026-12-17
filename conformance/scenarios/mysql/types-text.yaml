@@ -1,0 +1,22 @@
+name: types-text
+description: Character types, character sets, enum, set and JSON through the snapshot and streaming.
+databases: [mysql]
+tables: [TXT]
+setup:
+  mysql:
+    - >-
+      CREATE TABLE conf.txt (id int PRIMARY KEY, c char(5), vc varchar(40), tt tinytext, t text, lt longtext,
+      l1 varchar(20) CHARACTER SET latin1, e enum('small','medium','large'), st set('a','b','c'), j json,
+      nn varchar(10) NOT NULL DEFAULT 'dflt')
+    - "INSERT INTO conf.txt VALUES (1, 'ab', 'hello wörld', 'tiny', 'some text', 'long text', 'café', 'medium', 'a,c', '{\"k\": [1, 2.5, \"x\", null, true]}', 'x')"
+    - "INSERT INTO conf.txt VALUES (2, '', '', '', '', '', '', 'small', '', '[]', '')"
+    - INSERT INTO conf.txt (id) VALUES (3)
+steps:
+  - session: a
+    sql:
+      - "INSERT INTO txt VALUES (11, 'abcde', 'emoji 😀 and 中文', 'quote '' and \\\\ backslash', REPEAT('x', 3000), REPEAT('long ', 2000), 'naïve', 'large', 'a,b,c', '{\"nested\": {\"a\": {\"b\": 1}}, \"num\": 12345678901234567890}', 'y')"
+      - INSERT INTO txt (id) VALUES (13)
+      - COMMIT
+  - session: a
+    sql: ["UPDATE txt SET e = 'small', st = 'b', j = JSON_SET(j, '$.num', 1) WHERE id = 11", COMMIT]
+expect: { events: 6 }

@@ -1,0 +1,22 @@
+name: types-time
+description: Date and time types with every fractional precision, negative and large TIME values, and the session time zone.
+databases: [mysql]
+tables: [TM]
+setup:
+  mysql:
+    - >-
+      CREATE TABLE conf.tm (id int PRIMARY KEY, d date, t0 time, t3 time(3), t6 time(6), dt0 datetime,
+      dt3 datetime(3), dt6 datetime(6), ts0 timestamp NULL, ts6 timestamp(6) NULL, y year,
+      nn datetime NOT NULL DEFAULT '2000-01-01 00:00:00')
+    - INSERT INTO conf.tm VALUES (1, '2026-12-17', '12:34:56', '12:34:56.789', '12:34:56.123456', '2026-12-17 12:34:56', '2026-12-17 12:34:56.789', '2026-12-17 12:34:56.123456', '2026-12-17 12:34:56', '2026-12-17 12:34:56.123456', 2026, '2026-01-01 00:00:00')
+    - INSERT INTO conf.tm VALUES (2, '1000-01-01', '-838:59:59', '-00:00:01.500', '838:59:59.000000', '1000-01-01 00:00:00', '1969-12-31 23:59:59.999', '9999-12-31 23:59:59.999999', '1970-01-01 00:00:01', '2038-01-19 03:14:07.999999', 1901, '1970-01-01 00:00:00')
+    - INSERT INTO conf.tm (id) VALUES (3)
+steps:
+  - session: a
+    sql:
+      - INSERT INTO tm VALUES (11, '1970-01-01', '00:00:00', '23:59:59.999', '-12:00:00.000001', '1970-01-01 00:00:00', '2000-02-29 12:00:00.5', '1999-12-31 23:59:59.999999', '2000-02-29 12:00:00', '2000-02-29 12:00:00.000001', 2000, '2026-06-30 23:59:59')
+      - INSERT INTO tm (id) VALUES (13)
+      - COMMIT
+  - session: a
+    sql: ["UPDATE tm SET t3 = '01:02:03.004', dt6 = '2026-12-17 00:00:00.000001' WHERE id = 11", COMMIT]
+expect: { events: 6 }

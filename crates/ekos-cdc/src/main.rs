@@ -119,6 +119,7 @@ enum Source {
     Oracle,
     SqlServer,
     Postgres,
+    MySql,
 }
 
 fn source_of(c: &Config) -> Result<Source> {
@@ -132,9 +133,11 @@ fn source_of(c: &Config) -> Result<Source> {
         Ok(Source::SqlServer)
     } else if class.ends_with("PostgresConnector") {
         Ok(Source::Postgres)
+    } else if class.ends_with("MySqlConnector") || class.ends_with("MariaDbConnector") {
+        Ok(Source::MySql)
     } else {
         bail!(
-            "connector.class `{class}`: this build has the Oracle, SQL Server and PostgreSQL connectors"
+            "connector.class `{class}`: this build has the Oracle, SQL Server, PostgreSQL, MySQL and MariaDB connectors"
         )
     }
 }
@@ -144,6 +147,7 @@ fn classify_for(s: Source) -> fn(&str) -> Option<KeyClass> {
         Source::Oracle => cdc_connector_oracle::classify,
         Source::SqlServer => cdc_connector_sqlserver::classify,
         Source::Postgres => cdc_connector_postgres::classify,
+        Source::MySql => cdc_connector_mysql::classify,
     }
 }
 
@@ -224,6 +228,11 @@ fn main() -> Result<()> {
                     preflight::from_postgres(block_on(cdc_connector_postgres::preflight::run(
                         &cfg, &filters,
                     ))?)
+                }
+                Source::MySql => {
+                    let cfg = cdc_connector_mysql::MySqlConfig::from_config(&c)?;
+                    let filters = cdc_connector_mysql::filters(&c)?;
+                    preflight::from_mysql(cdc_connector_mysql::preflight::run(&cfg, &filters)?)
                 }
             };
             if json {
@@ -326,6 +335,31 @@ fn main() -> Result<()> {
                     "resumes after commit LSN {} on slot {}",
                     cdc_connector_postgres::lsn::Lsn(p.confirmed.0),
                     c.str_or("slot.name", "debezium")?
+                );
+                return Ok(());
+            }
+            if source_of(&c)? == Source::MySql {
+                // The offset's fields are Debezium's own (RFC 0306 §5). Debezium's schema history lives in
+                // Kafka: ekos-cdc reads the current structure at the first start instead — correct when no
+                // DDL ran on captured tables since Debezium stopped (docs/migrating-from-debezium.md).
+                let p = cdc_connector_mysql::offset::Position::from_json(&offset)
+                    .context("not a Debezium MySQL offset")?;
+                if p.snapshot_running {
+                    bail!(
+                        "Debezium's offset is from inside its snapshot: let the snapshot finish first"
+                    );
+                }
+                let hpath = history_path(&c)?;
+                if hpath.exists() {
+                    bail!("{} exists; move it away first", hpath.display());
+                }
+                let stored = p.to_json();
+                FileOffsetStore::new(offset_path(&c)?, &prefix).store(&stored)?;
+                println!("imported offset: {}", serde_json::to_string(&stored)?);
+                println!(
+                    "resumes at {}:{} (skipping {} event(s), {} row(s) of that transaction); the table structure \
+                     is read from the server at the first start",
+                    p.file, p.pos, p.event, p.row
                 );
                 return Ok(());
             }
@@ -656,6 +690,10 @@ fn run(config: &Path, allow_unsupported: bool) -> Result<()> {
             Source::Postgres => tokio::spawn(async move {
                 drop(history);
                 cdc_connector_postgres::run(&cc, offset, tx, m2, s2).await
+            }),
+            // The binlog client is synchronous: a blocking thread, like Oracle's.
+            Source::MySql => tokio::task::spawn_blocking(move || {
+                cdc_connector_mysql::run(&cc, offset, history, tx, m2, s2)
             }),
         };
         let s3 = stop.clone();

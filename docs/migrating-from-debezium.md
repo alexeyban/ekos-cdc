@@ -90,3 +90,21 @@ Everything else that reaches the topic is compared against Debezium by the confo
   to import, and the `schema.history.internal.*` keys are accepted and ignored, as Debezium ignores them.
 - **The slot holds WAL** while no connector reads it. Set `max_slot_wal_keep_size` (preflight warns when
   it is `-1`), and drop the slot of a connector you retire.
+
+## MySQL and MariaDB
+
+- **Connector class.** Debezium has one connector per server: `MySqlConnector` for MySQL, `MariaDbConnector`
+  for MariaDB, and ekos-cdc writes what each writes (`connector` `mysql` or `mariadb`, MariaDB's
+  `domain-server-seq` GTIDs, the transaction's start as `pos`). `preflight` reports a class that does not
+  match the server.
+- **Grants.** `REPLICATION SLAVE`, `REPLICATION CLIENT` and `SELECT`; `RELOAD` for the snapshot's global read
+  lock. Give ekos-cdc its own `database.server.id`: two replicas with one id disconnect each other.
+- **Take-over.** Stop Debezium (`PUT /connectors/<name>/stop`), then `ekos-cdc import --from-debezium` its
+  offset (`GET /connectors/<name>/offsets`). The offset is Debezium's own fields, read as written: ekos-cdc
+  starts at `file` / `pos` and skips the `event` events and `row` rows of that transaction Debezium had
+  delivered. Verified: Debezium snapshotted and streamed, was stopped, three changes were made, and ekos-cdc
+  emitted exactly those three.
+- **Schema history.** Debezium's lives in a Kafka topic in its own format. At the first start after an
+  import, ekos-cdc reads the captured tables' current structure (`SHOW CREATE TABLE`) and records it at the
+  imported position — correct when no DDL ran on captured tables since Debezium stopped. Take the
+  take-over in a quiet window for DDL.

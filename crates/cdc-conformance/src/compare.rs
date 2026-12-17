@@ -160,7 +160,28 @@ const POSITION_FIELDS: &[(&str, &str)] = &[
     ("ts_ns", "time_ns"),
     ("commit_ts_ms", "time"),
     ("start_ts_ms", "time"),
+    // MySQL / MariaDB (EKOS RFC 0306): binlog file, position, GTID and session thread.
+    ("file", "binlog_file"),
+    ("pos", "binlog_pos"),
+    ("gtid", "gtid"),
+    ("thread", "thread"),
 ];
+
+/// Whether the source block says snapshot, data event or not: MySQL's snapshot also writes
+/// schema-change events, whose times and positions are each tool's own (EKOS RFC 0306).
+fn is_snapshot_source(r: &Rec) -> bool {
+    matches!(
+        r.value["payload"]["source"]["snapshot"].as_str(),
+        Some("true" | "first" | "last" | "first_in_data_collection" | "last_in_data_collection")
+    )
+}
+
+fn is_binlog(src: &serde_json::Map<String, Json>) -> bool {
+    matches!(
+        src.get("connector").and_then(Json::as_str),
+        Some("mysql" | "mariadb")
+    )
+}
 
 /// Turns one recording into comparable JSON documents (topic, key, value, headers).
 pub fn normalise(
@@ -181,7 +202,7 @@ pub fn normalise(
         // (ids and times of its own), and both tools see both tools' rows.
         .filter(|r| !is_window_marker(r))
         .map(|r| {
-            let snapshot = is_snapshot(r);
+            let snapshot = is_snapshot_source(r);
             let mut headers = serde_json::Map::new();
             for (k, v) in &r.headers {
                 match k.as_str() {
@@ -220,6 +241,9 @@ pub fn normalise(
                     let postgres = src.get("connector") == Some(&json!("postgresql"));
                     let pg_fields: &[&str] = if postgres {
                         &["lsn", "sequence", "txId"]
+                    } else if is_binlog(src) {
+                        // MySQL: each tool's own snapshot position (EKOS RFC 0306).
+                        &["file", "pos"]
                     } else {
                         &[]
                     };
@@ -244,7 +268,11 @@ pub fn normalise(
                 // SQL Server's source times are commit times at millisecond precision: whether two
                 // commits share a millisecond differs from run to run, so a recording can only say
                 // that a time is there (EKOS RFC 0305).
-                if mode == Mode::Golden && src.get("connector") == Some(&json!("sqlserver")) {
+                // MySQL's too: transaction commit times to the microsecond, `ts_ms` shared by two
+                // commits in one millisecond on one run and not on another (EKOS RFC 0306).
+                if mode == Mode::Golden
+                    && (src.get("connector") == Some(&json!("sqlserver")) || is_binlog(src))
+                {
                     for f in ["ts_ms", "ts_us", "ts_ns"] {
                         if src.get(f).is_some_and(|v| !v.is_null()) {
                             src.insert(f.into(), json!("<time>"));

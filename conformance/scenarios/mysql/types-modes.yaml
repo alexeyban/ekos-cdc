@@ -1,0 +1,21 @@
+name: types-modes
+description: The handling modes — decimal string, time connect, bigint unsigned precise, binary hex — on one table.
+databases: [mysql]
+config:
+  decimal.handling.mode: string
+  time.precision.mode: connect
+  bigint.unsigned.handling.mode: precise
+  binary.handling.mode: hex
+tables: [MODES]
+setup:
+  mysql:
+    - >-
+      CREATE TABLE conf.modes (id int PRIMARY KEY, d decimal(12,4), dt6 datetime(6), t6 time(6), ts6 timestamp(6) NULL,
+      d0 date, bu bigint unsigned, vb varbinary(10))
+    - INSERT INTO conf.modes VALUES (1, 12345678.1234, '2026-12-17 12:34:56.123456', '12:34:56.123456', '2026-12-17 12:34:56.123456', '2026-12-17', 18446744073709551615, 0xCAFE)
+steps:
+  - session: a
+    sql:
+      - INSERT INTO modes VALUES (11, -0.0001, '1969-12-31 23:59:59.999999', '-01:00:00.5', '1970-01-01 00:00:01', '1969-07-20', 1, X'')
+      - COMMIT
+expect: { events: 2 }

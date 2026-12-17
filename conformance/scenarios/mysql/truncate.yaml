@@ -1,0 +1,14 @@
+name: truncate
+description: TRUNCATE TABLE while streaming, between inserts.
+databases: [mysql]
+config: { snapshot.mode: no_data }
+tables: [TR]
+setup:
+  mysql:
+    - CREATE TABLE conf.tr (id int PRIMARY KEY, v varchar(10))
+steps:
+  - session: a
+    sql: ["INSERT INTO tr VALUES (1, 'one'), (2, 'two')", COMMIT]
+  - admin: TRUNCATE TABLE conf.tr
+  - session: a
+    sql: ["INSERT INTO tr VALUES (3, 'three')", COMMIT]

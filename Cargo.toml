@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cdc-core", "crates/cdc-state", "crates/cdc-sinks", "crates/cdc-sink-iceberg", "crates/cdc-runtime", "crates/cdc-connector-oracle", "crates/cdc-connector-sqlserver", "crates/cdc-connector-postgres", "crates/ekos-cdc", "crates/cdc-conformance"]
+members = ["crates/cdc-core", "crates/cdc-state", "crates/cdc-sinks", "crates/cdc-sink-iceberg", "crates/cdc-runtime", "crates/cdc-connector-oracle", "crates/cdc-connector-sqlserver", "crates/cdc-connector-postgres", "crates/cdc-connector-mysql", "crates/ekos-cdc", "crates/cdc-conformance"]
 exclude = ["spikes/oracle-logminer"]
 
 [workspace.package]
@@ -35,3 +35,7 @@ cdc-sinks = { path = "crates/cdc-sinks" }
 cdc-connector-oracle = { path = "crates/cdc-connector-oracle" }
 cdc-connector-sqlserver = { path = "crates/cdc-connector-sqlserver" }
 cdc-connector-postgres = { path = "crates/cdc-connector-postgres" }
+cdc-connector-mysql = { path = "crates/cdc-connector-mysql" }
+# EKOS RFC 0323: the MySQL / MariaDB table model rebuilt by replaying DDL, pinned to a commit of the public
+# EKOS repository (RFC 0306 §2).
+ekos-ddl-replay = { git = "https://github.com/alexeyban/EKOS", rev = "2fc0d6eaba1ea201c0c5489ec3b367a1c4025caa" }

@@ -1,0 +1,20 @@
+name: large-transaction
+description: One transaction of 10,000 inserts, spanning many binlog rows events.
+databases: [mysql]
+config: { snapshot.mode: no_data }
+tables: [LT]
+setup:
+  mysql:
+    - CREATE TABLE conf.lt (id int PRIMARY KEY, v varchar(20))
+steps:
+  - session: a
+    sql:
+      mysql:
+        - SET SESSION cte_max_recursion_depth = 20000
+        - "INSERT INTO lt WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000) SELECT i, CONCAT('row ', i) FROM n"
+        - COMMIT
+      mariadb:
+        - SET SESSION max_recursive_iterations = 20000
+        - "INSERT INTO lt WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000) SELECT i, CONCAT('row ', i) FROM n"
+        - COMMIT
+expect: { events: 10000 }

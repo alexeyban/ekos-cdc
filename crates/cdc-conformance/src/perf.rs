@@ -101,7 +101,7 @@ fn load_sql(kind: Kind, first: i64, tx: i64, rows: i64) -> String {
                COMMIT; END LOOP; END $$"
         ),
         // A procedure commits per transaction; the harness creates it, then calls it as admin.
-        Kind::MySql => format!("CALL conf.ekos_perf_load({first}, {tx}, {rows})"),
+        Kind::MySql | Kind::MariaDb => format!("CALL conf.ekos_perf_load({first}, {tx}, {rows})"),
     }
 }
 
@@ -118,6 +118,7 @@ fn connect_container(kind: Kind) -> &'static str {
         Kind::SqlServer => "ekos-cdc-conf-mssql-connect-1",
         Kind::Postgres => "ekos-cdc-conf-pg-connect-1",
         Kind::MySql => "ekos-cdc-conf-mysql-connect-1",
+        Kind::MariaDb => "ekos-cdc-conf-mariadb-connect-1",
     }
 }
 
@@ -236,7 +237,7 @@ fn one(env: &Env, tool: &str, spec: &PerfSpec, dir: &std::path::Path) -> Result<
                     let mut c = db::open(env.kind, &env.endpoints)?;
                     c.admin(&load_sql(env.kind, 0, tx_n, rows))?;
                 }
-                Kind::MySql => {
+                Kind::MySql | Kind::MariaDb => {
                     let mut c = db::open(env.kind, &env.endpoints)?;
                     c.admin("DROP PROCEDURE IF EXISTS conf.ekos_perf_load")?;
                     c.admin(MYSQL_PERF_PROC)?;

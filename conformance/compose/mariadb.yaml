@@ -1,0 +1,56 @@
+# Conformance environment for the MariaDB connector (EKOS RFC 0306): MariaDB 11.4 with the row-based binlog,
+# Kafka (KRaft, one node) and Kafka Connect with the pinned Debezium and its MariaDB connector. ekos-cdc runs
+# on the host. Local only: weak passwords, ports bound to loopback.
+#   docker compose -f compose/mariadb.yaml up -d && scripts/prepare-mysql.sh  (MYSQL_CONTAINER=ekos-cdc-conf-mariadb-mariadb-1)
+name: ekos-cdc-conf-mariadb
+services:
+  mariadb:
+    image: mariadb@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0  # 11.4
+    command:
+      - --server-id=1
+      - --log-bin=mariadb-bin
+      - --binlog-format=ROW
+      - --binlog-row-image=FULL
+      - --default-time-zone=+00:00
+    environment:
+      MARIADB_ROOT_PASSWORD: Ekos-local-only1
+      TZ: UTC
+    ports: ["127.0.0.1:53317:3306"]
+    volumes: [mariadbdata:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+  kafka:
+    image: apache/kafka:4.4.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://127.0.0.1:59492
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports: ["127.0.0.1:59492:9092"]
+  connect:
+    image: quay.io/debezium/connect:3.7.1.Final
+    depends_on: [kafka, mariadb]
+    environment:
+      BOOTSTRAP_SERVERS: kafka:29092
+      GROUP_ID: conformance
+      CONFIG_STORAGE_TOPIC: _connect_configs
+      OFFSET_STORAGE_TOPIC: _connect_offsets
+      STATUS_STORAGE_TOPIC: _connect_status
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_FLUSH_INTERVAL_MS: 1000
+    ports: ["127.0.0.1:58483:8083"]
+volumes:
+  mariadbdata:

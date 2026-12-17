@@ -124,6 +124,24 @@ fn position(topic: &str, src: &Json, snapshot: bool) -> Result<(String, u128, St
         };
         return Ok((commit.to_string(), commit, text("txId")));
     }
+    if src["connector"] == "mysql" || src["connector"] == "mariadb" {
+        // EKOS RFC 0306: binlog file sequence and position — the rows event's (MySQL) or its
+        // transaction's start (MariaDB) — rise in commit order; changes at one position keep their
+        // order of arrival.
+        if snapshot {
+            return Ok((text("pos"), 0, String::new()));
+        }
+        let file = text("file");
+        let seq: u128 = file
+            .rsplit('.')
+            .next()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| anyhow!("{topic}: binlog file `{file}` has no sequence number"))?;
+        let pos: u128 = text("pos")
+            .parse()
+            .map_err(|_| anyhow!("{topic}: pos is not a number"))?;
+        return Ok((format!("{file}:{pos}"), (seq << 64) | pos, text("gtid")));
+    }
     if snapshot {
         return Ok((text("scn"), 0, String::new()));
     }
@@ -153,7 +171,9 @@ impl Event {
             _ => return Ok(None),
         };
         let src = &payload["source"];
-        let (Some(s), Some(t)) = (src["schema"].as_str(), src["table"].as_str()) else {
+        // A MySQL / MariaDB table's schema is its database (EKOS RFC 0306).
+        let schema_name = src["schema"].as_str().or_else(|| src["db"].as_str());
+        let (Some(s), Some(t)) = (schema_name, src["table"].as_str()) else {
             return Ok(None);
         };
         let side = if op == "delete" { "before" } else { "after" };
@@ -337,5 +357,19 @@ mod tests {
             headers: vec![],
         };
         assert!(Event::parse(&plain).is_err());
+    }
+
+    #[test]
+    fn mysql_positions_rise_across_files() {
+        let a = json!({"connector": "mysql", "db": "d", "table": "t", "snapshot": "false",
+                       "file": "mysql-bin.000003", "pos": 900, "gtid": "u:5"});
+        let b = json!({"connector": "mysql", "db": "d", "table": "t", "snapshot": "false",
+                       "file": "mysql-bin.000004", "pos": 4, "gtid": "u:6"});
+        let (_, pa, ta) = position("t", &a, false).unwrap();
+        let (_, pb, _) = position("t", &b, false).unwrap();
+        assert!(pb > pa);
+        assert_eq!(ta, "u:5");
+        let snap = json!({"connector": "mariadb", "file": "mariadb-bin.000002", "pos": 77, "snapshot": "last"});
+        assert_eq!(position("t", &snap, true).unwrap().1, 0);
     }
 }

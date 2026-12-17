@@ -1,0 +1,19 @@
+name: defaults
+description: Column defaults in the schemas, including columns added with a default while streaming.
+databases: [mysql]
+tables: [DFT]
+setup:
+  mysql:
+    - >-
+      CREATE TABLE conf.dft (id int PRIMARY KEY, i int DEFAULT 42, iu int unsigned NOT NULL DEFAULT 7, d decimal(6,2) DEFAULT 1.25,
+      v varchar(10) DEFAULT 'abc', e enum('x','y') DEFAULT 'y', bo bool DEFAULT true, dt datetime DEFAULT '2020-02-02 02:02:02',
+      ts timestamp NULL DEFAULT CURRENT_TIMESTAMP, f double DEFAULT 2.5, b bit(3) DEFAULT b'101', y year DEFAULT 2024,
+      dd date DEFAULT '2000-01-01', tt time DEFAULT '01:02:03')
+    - INSERT INTO conf.dft (id, ts) VALUES (1, '2026-12-17 00:00:00')
+steps:
+  - session: a
+    sql: ["INSERT INTO dft (id, ts) VALUES (2, '2026-12-17 00:00:00')", COMMIT]
+  - admin: ALTER TABLE conf.dft ADD COLUMN added varchar(5) NOT NULL DEFAULT 'new', ADD COLUMN n2 int DEFAULT -1
+  - session: a
+    sql: ["INSERT INTO dft (id, ts) VALUES (3, '2026-12-17 00:00:00')", COMMIT]
+expect: { events: 3 }

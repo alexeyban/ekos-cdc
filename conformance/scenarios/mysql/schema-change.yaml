@@ -1,0 +1,20 @@
+name: schema-change
+description: Columns added, dropped, retyped and renamed while streaming; rows before and after each change.
+databases: [mysql]
+config: { snapshot.mode: no_data }
+tables: [SC]
+setup:
+  mysql:
+    - CREATE TABLE conf.sc (id int PRIMARY KEY, a int, b varchar(10))
+steps:
+  - session: a
+    sql: ["INSERT INTO sc VALUES (1, 1, 'one')", COMMIT]
+  - admin: ALTER TABLE conf.sc ADD COLUMN c decimal(6,2) DEFAULT 1.25 AFTER a
+  - session: a
+    sql: ["INSERT INTO sc VALUES (2, 2, 2.5, 'two')", "UPDATE sc SET b = 'uno' WHERE id = 1", COMMIT]
+  - admin: ALTER TABLE conf.sc DROP COLUMN a
+  - session: a
+    sql: ["INSERT INTO sc (id, b) VALUES (3, 'three')", COMMIT]
+  - admin: ALTER TABLE conf.sc MODIFY b text, RENAME COLUMN c TO cc
+  - session: a
+    sql: ["INSERT INTO sc (id, b, cc) VALUES (4, 'four', 4)", COMMIT]

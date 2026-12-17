@@ -50,6 +50,13 @@ fn no_sql() -> Sql {
 }
 
 impl Scenario {
+    /// Whether the scenario runs on `db`: MariaDB runs the MySQL scenarios.
+    pub fn runs_on(&self, db: &str) -> bool {
+        self.databases
+            .iter()
+            .any(|d| d == db || (db == "mariadb" && d == "mysql"))
+    }
+
     pub fn setup_for(&self, db: &str) -> Vec<String> {
         self.setup.statements_for(db)
     }
@@ -57,7 +64,10 @@ impl Scenario {
     /// `config` with the database's own additions.
     pub fn config_for_db(&self, db: &str) -> BTreeMap<String, String> {
         let mut m = self.config.clone();
-        if let Some(extra) = self.config_for.get(db) {
+        let fallback = (db == "mariadb")
+            .then(|| self.config_for.get("mysql"))
+            .flatten();
+        if let Some(extra) = self.config_for.get(db).or(fallback) {
             m.extend(extra.clone());
         }
         m
@@ -86,7 +96,12 @@ impl Sql {
         match self {
             Sql::One(s) => vec![s.clone()],
             Sql::Many(v) => v.clone(),
-            Sql::ByDb(m) => m.get(db).map(|s| s.statements_for(db)).unwrap_or_default(),
+            // MariaDB runs the MySQL statements unless a scenario gives its own (EKOS RFC 0306).
+            Sql::ByDb(m) => m
+                .get(db)
+                .or_else(|| (db == "mariadb").then(|| m.get("mysql")).flatten())
+                .map(|s| s.statements_for(db))
+                .unwrap_or_default(),
         }
     }
 }

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **MySQL and MariaDB connectors** (`io.debezium.connector.mysql.MySqlConnector`,
+  `io.debezium.connector.mariadb.MariaDbConnector`, EKOS RFC 0306). ekos-cdc registers as a replica and reads
+  the row-based binlog (`mysql` 28 / `mysql_common`, spike P3.1); MariaDB's own GTID events are read by the
+  connector. Binlog rows carry columns by position only: the structure of every table at every position comes
+  from replaying DDL through EKOS's `ekos-ddl-replay`, recorded in the schema history so a restart decodes
+  older rows with the structure they were written with. Snapshot under `FLUSH TABLES WITH READ LOCK` held only
+  to start a consistent-snapshot transaction, Debezium's snapshot schema-change events, schema-change events
+  while streaming, offsets in Debezium's fields (`file`, `pos`, `gtids`, `event`, `row`) so a Debezium offset is
+  imported as written, and Debezium's type map in every handling mode (binary JSON rendered as Debezium writes
+  it). 16 conformance scenarios identical to Debezium 3.7.1 live on MySQL 8.4 and 16 on MariaDB 11.4; `golden`
+  mode for both in CI. `preflight` checks the binlog settings, grants and per-table column types.
+- End to end: Sakila into ekos-lakehouse bronze through `lakehouse cdc run`, on MySQL 8.4 (15 tables streamed,
+  `address` batch for its geometry column) and on MariaDB 11.4 (16 streamed), 16 of 16 reconciled green with
+  the control on each after inserts, updates, hard deletes and a savepoint rolled back.
+- MySQL heartbeats move the offset on a quiet source (the binlog's end, outside a transaction).
+- Harness: MySQL and MariaDB database seams; a scenario's MySQL statements run on MariaDB unless it gives its
+  own. Snapshot marker rules count only data events (MySQL's snapshot writes schema-change events marked
+  `true`); snapshot positions and times are masked by the source block's marker.
+- Iceberg sink: MySQL and MariaDB positions (binlog file sequence and position), `db` as the schema.
+- Conformance: PostgreSQL's `toast` scenario commits each transaction in its own millisecond (CI's golden
+  run failed when two commits shared one).
+
 - **PostgreSQL connector** (`io.debezium.connector.postgresql.PostgresConnector`, EKOS RFC 0307). It reads a
   logical replication slot with `pgoutput` through the replication protocol (Supabase's `rust-postgres`
   fork, pinned; spike P3.2 chose it over the ETL pipeline, whose events lack each change's LSN). The

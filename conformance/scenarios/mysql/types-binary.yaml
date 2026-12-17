@@ -1,0 +1,18 @@
+name: types-binary
+description: Binary strings and BLOBs, bit(64), empty and NULL values.
+databases: [mysql]
+tables: [BIN]
+setup:
+  mysql:
+    - CREATE TABLE conf.bin (id int PRIMARY KEY, b4 binary(4), vb varbinary(20), bl blob, lb longblob, b64 bit(64))
+    - INSERT INTO conf.bin VALUES (1, 0x01020304, 0xDEADBEEF, 0x00FF00, 0x0102030405, b'1111111111111111111111111111111111111111111111111111111111111111')
+    - INSERT INTO conf.bin VALUES (2, 0x01, X'', X'', X'', b'0')
+    - INSERT INTO conf.bin (id) VALUES (3)
+steps:
+  - session: a
+    sql:
+      - INSERT INTO bin VALUES (11, 0xFFFFFFFF, 0x00, REPEAT(0xAB, 5000), REPEAT(0xCD, 70000), b'1000000000000000000000000000000000000000000000000000000000000001')
+      - COMMIT
+  - session: a
+    sql: ["UPDATE bin SET vb = 0x0A0B WHERE id = 11", COMMIT]
+expect: { events: 5 }

@@ -78,3 +78,51 @@ jobs:
           name: postgres-golden-runs
           path: conformance/runs/
           retention-days: 7
+
+  mysql-golden:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Start MySQL and Kafka
+        run: docker compose -f conformance/compose/mysql.yaml up -d mysql kafka
+      - run: cargo build -p ekos-cdc -p cdc-conformance
+      - name: Prepare the database
+        run: MYSQL_CONTAINER=ekos-cdc-conf-mysql-mysql-1 MYSQL_CLIENT=mysql conformance/scripts/prepare-mysql.sh
+      - name: Golden conformance
+        run: >-
+          target/debug/cdc-conf run conformance/scenarios/shared conformance/scenarios/mysql
+          --database mysql --mode golden --sut-bin target/debug/ekos-cdc
+      - name: Keep the run directories
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mysql-golden-runs
+          path: conformance/runs/
+          retention-days: 7
+
+  mariadb-golden:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Start MariaDB and Kafka
+        run: docker compose -f conformance/compose/mariadb.yaml up -d mariadb kafka
+      - run: cargo build -p ekos-cdc -p cdc-conformance
+      - name: Prepare the database
+        run: MYSQL_CONTAINER=ekos-cdc-conf-mariadb-mariadb-1 MYSQL_CLIENT=mariadb conformance/scripts/prepare-mysql.sh
+      - name: Golden conformance
+        run: >-
+          target/debug/cdc-conf run conformance/scenarios/shared conformance/scenarios/mysql
+          --database mariadb --mode golden --sut-bin target/debug/ekos-cdc
+      - name: Keep the run directories
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mariadb-golden-runs
+          path: conformance/runs/
+          retention-days: 7

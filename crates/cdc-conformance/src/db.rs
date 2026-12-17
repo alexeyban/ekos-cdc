@@ -23,6 +23,7 @@ pub enum Kind {
     SqlServer,
     Postgres,
     MySql,
+    MariaDb,
 }
 
 impl Kind {
@@ -32,6 +33,7 @@ impl Kind {
             Kind::SqlServer => "sqlserver",
             Kind::Postgres => "postgres",
             Kind::MySql => "mysql",
+            Kind::MariaDb => "mariadb",
         }
     }
 }
@@ -87,6 +89,15 @@ impl Endpoints {
                 db_port_external: 53316,
                 admin_password: "Ekos-local-only1".into(),
             },
+            Kind::MariaDb => Endpoints {
+                connect_url: "http://127.0.0.1:58483".into(),
+                kafka_external: "127.0.0.1:59492".into(),
+                kafka_internal: "kafka:29092".into(),
+                db_host_internal: "mariadb".into(),
+                db_host_external: "127.0.0.1".into(),
+                db_port_external: 53317,
+                admin_password: "Ekos-local-only1".into(),
+            },
         }
     }
 }
@@ -116,7 +127,8 @@ pub fn open(kind: Kind, e: &Endpoints) -> Result<Box<dyn Db>> {
         Kind::Oracle => Box::new(OracleDb::new(e.clone())),
         Kind::SqlServer => Box::new(SqlServerDb::new(e.clone())?),
         Kind::Postgres => Box::new(PostgresDb::new(e.clone())),
-        Kind::MySql => Box::new(MySqlDb::new(e.clone())),
+        Kind::MySql => Box::new(MySqlDb::new(e.clone(), false)),
+        Kind::MariaDb => Box::new(MySqlDb::new(e.clone(), true)),
     })
 }
 
@@ -698,15 +710,17 @@ const MYSQL_DB: &str = "conf";
 /// `database.server.id`.
 pub struct MySqlDb {
     e: Endpoints,
+    mariadb: bool,
     sessions: HashMap<String, mysql::Conn>,
     admin: Option<mysql::Conn>,
     marker: Option<mysql::Conn>,
 }
 
 impl MySqlDb {
-    fn new(e: Endpoints) -> Self {
+    fn new(e: Endpoints, mariadb: bool) -> Self {
         MySqlDb {
             e,
+            mariadb,
             sessions: HashMap::new(),
             admin: None,
             marker: None,
@@ -746,11 +760,16 @@ impl MySqlDb {
 
 impl Db for MySqlDb {
     fn kind(&self) -> Kind {
-        Kind::MySql
+        if self.mariadb {
+            Kind::MariaDb
+        } else {
+            Kind::MySql
+        }
     }
 
     fn setup(&mut self, s: &Scenario) -> Result<()> {
         use mysql::prelude::Queryable;
+        let setup = s.setup_for(self.kind().name());
         let c = self.admin_conn()?;
         // Every table of `conf`, not only this scenario's: the snapshot reads all captured tables.
         let tables: Vec<String> = c.query(format!(
@@ -768,7 +787,7 @@ impl Db for MySqlDb {
                 SENTINEL.to_lowercase()
             ),
         )?;
-        for st in s.setup_for("mysql") {
+        for st in setup {
             Self::exec(c, &st).with_context(|| format!("setup failed: {st}"))?;
         }
         Ok(())
@@ -819,7 +838,12 @@ impl Db for MySqlDb {
         BTreeMap::from([
             (
                 "connector.class".into(),
-                "io.debezium.connector.mysql.MySqlConnector".into(),
+                if self.mariadb {
+                    "io.debezium.connector.mariadb.MariaDbConnector"
+                } else {
+                    "io.debezium.connector.mysql.MySqlConnector"
+                }
+                .into(),
             ),
             ("database.include.list".into(), MYSQL_DB.into()),
             ("table.include.list".into(), tables),

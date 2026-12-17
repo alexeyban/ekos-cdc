@@ -20,6 +20,7 @@ cdc-state.workspace = true
 cdc-connector-oracle.workspace = true
 cdc-connector-sqlserver.workspace = true
 cdc-connector-postgres.workspace = true
+cdc-connector-mysql.workspace = true
 clap.workspace = true
 oracle.workspace = true
 serde_json.workspace = true

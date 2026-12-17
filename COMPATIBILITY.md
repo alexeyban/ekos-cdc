@@ -106,6 +106,42 @@ slot and publication. The six shared scenarios plus 13 of PostgreSQL's own (`sce
 19 of 19 scenarios pass live; 18 of 18 in golden mode, which CI runs (`kill-streaming` is live only). Each tool's snapshot `lsn`, `sequence` and `txId` are its own slot's consistent point
 and its own snapshot transaction, so the comparison masks them on snapshot rows, as it masks snapshot times.
 
+### MySQL and MariaDB (binlog)
+
+MySQL 8.4.13 (`compose/mysql.yaml`: row format, full images, GTIDs on) against Debezium's MySQL connector,
+and MariaDB 11.4 (`compose/mariadb.yaml`) against Debezium's MariaDB connector; each tool registers as a
+replica with its own server id. The six shared scenarios plus ten of MySQL's own (`scenarios/mysql/`),
+which MariaDB runs too. Record counts leave out the harness's sentinel table, where each tool's snapshot
+position, and so whether it streams the harness's `start` row, is its own.
+
+| Scenario | MySQL 8.4 | MariaDB 11.4 | Records (Debezium / ekos-cdc) |
+| --- | --- | --- | --- |
+| `basic-crud` | pass | pass | 17 / 17 |
+| `filters` | pass | pass | 14 / 14 |
+| `keys` | pass | pass | 28 / 28 |
+| `pk-update` | pass | pass | 16 / 16 |
+| `snapshot-1k` | pass | pass | 1025 / 1025 |
+| `transactions` | pass | pass | 67 / 67 |
+| `defaults` | pass | pass | 15 / 15 |
+| `kill-streaming` | pass | pass | 6020 / 6020 |
+| `large-transaction` | pass | pass | 10010 / 10010 |
+| `schema-change` | pass | pass | 18 / 18 |
+| `truncate` | pass | pass | 13 / 13 |
+| `types-binary` | pass | pass | 16 / 16 |
+| `types-modes` | pass | pass | 13 / 13 |
+| `types-numeric` | pass | pass | 17 / 17 |
+| `types-text` | pass | pass | 17 / 17 |
+| `types-time` | pass | pass | 17 / 17 |
+
+16 of 16 scenarios pass live on each server; 15 of 15 in golden mode, which CI runs (`kill-streaming` is live
+only). Snapshot rows and the snapshot's schema-change events carry each tool's own binlog position and time,
+masked like the other connectors' snapshot positions; streamed `ts_ms` is presence-only in golden mode, since
+two commits share a millisecond in one run and not in another.
+
+**Taking over from Debezium.** Debezium's MySQL connector snapshotted and streamed, was stopped (`PUT
+…/stop`) and three changes were made; `ekos-cdc import --from-debezium` read its offset as written
+(`file`, `pos`, `gtids`, `event`, `row`) and ekos-cdc emitted exactly those three, with the delete's tombstone.
+
 ## Accepted differences
 
 None (`conformance/accepted-differences.yaml` is empty). The comparison normalises only what
@@ -213,3 +249,23 @@ With one row per transaction the commit rate of the database is the limit for bo
 transaction ekos-cdc is about a fifth slower than Debezium and its memory rises with the backlog the Kafka
 producer queues; the connector itself holds one transaction at a time. Memory: Debezium's is the Kafka
 Connect container (JVM included), ekos-cdc's the process's resident set.
+
+## Performance: MySQL
+
+Host: AMD Ryzen 5 5600H (12 threads), MySQL 8.4.13, Kafka and the tool on the same machine. Each tool ran
+alone on the same generated load (`cdc-conf perf --database mysql`: a stored procedure committing each
+transaction), one run each, 2026-12-17.
+
+| Load | Measure | Debezium 3.7.1 (Kafka Connect) | ekos-cdc |
+| --- | --- | --- | --- |
+| 100,000 transactions of 1 row | all events in Kafka, from load start (s) | 663.9 | 644.9 |
+| | behind the source when the load ended (s) | 3.3 | 3.0 |
+| | peak memory (MiB) | 1184 | 21 |
+| 2,000 transactions of 100 rows | all events in Kafka, from load start (s) | 24.1 | 21.1 |
+| | events per second over that span | 8,284 | 9,486 |
+| | behind the source when the load ended (s) | 3.5 | 3.0 |
+| | peak memory (MiB) | 1156 | 60 |
+
+Both loads are limited by how fast MySQL commits them (each commit is flushed to disk): neither tool fell
+behind by more than its polling interval. Memory: Debezium's is the Kafka Connect container (JVM included),
+ekos-cdc's the process's resident set.

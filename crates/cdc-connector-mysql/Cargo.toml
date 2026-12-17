@@ -1,0 +1,26 @@
+[package]
+name = "cdc-connector-mysql"
+description = "ekos-cdc MySQL and MariaDB connector on the binlog (EKOS RFC 0306)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+cdc-core.workspace = true
+cdc-runtime.workspace = true
+cdc-state.workspace = true
+ekos-ddl-replay.workspace = true
+mysql = { version = "28", default-features = false, features = ["minimal-rust", "binlog"] }
+# The binlog decimal and packed-time readers `mysql` does not re-export (same version as `mysql` 28 uses).
+mysql_common = { version = "0.37", default-features = false, features = ["binlog"] }
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

@@ -10,7 +10,7 @@ root_password="${MYSQL_ROOT_PASSWORD:-Ekos-local-only1}"
 fresh="${1:-}"
 
 sql() {
-  docker exec -i "$container" mysql -uroot -p"$root_password" -h127.0.0.1 --silent 2>/dev/null
+  docker exec -i "$container" "${MYSQL_CLIENT:-mysql}" -uroot -p"$root_password" -h127.0.0.1 --silent 2>/dev/null
   return $?
 }
 

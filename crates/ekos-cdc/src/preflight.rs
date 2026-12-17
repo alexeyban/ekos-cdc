@@ -288,6 +288,17 @@ pub fn from_postgres(v: Vec<cdc_connector_postgres::preflight::Check>) -> Vec<Ch
         .collect()
 }
 
+pub fn from_mysql(v: Vec<cdc_connector_mysql::preflight::Check>) -> Vec<Check> {
+    v.into_iter()
+        .map(|c| Check {
+            name: c.name,
+            ok: c.ok,
+            detail: c.detail,
+            fix: c.fix,
+        })
+        .collect()
+}
+
 pub fn passed(checks: &[Check]) -> bool {
     checks
         .iter()

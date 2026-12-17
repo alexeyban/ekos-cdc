@@ -198,3 +198,48 @@ such a table in a batch mode.
 **A quiet slot.** Outside a transaction ekos-cdc asks the server for a keepalive with each status
 update and stores its `wal_end` as the confirmed position: the slot releases WAL on a source whose
 captured tables do not change, and a reconcile waiting for the current WAL position sees it reached.
+
+## MySQL and MariaDB
+
+`connector.class=io.debezium.connector.mysql.MySqlConnector`, or
+`io.debezium.connector.mariadb.MariaDbConnector` for MariaDB (EKOS RFC 0306). ekos-cdc registers as a replica
+and reads the binlog, in pure Rust (no native client). The binlog must be row-based with full row images;
+`ekos-cdc preflight` checks it and everything else and prints the statements.
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `database.hostname`, `database.port` | —, 3306 | |
+| `database.user`, `database.password` | — | `REPLICATION SLAVE`, `REPLICATION CLIENT`, `SELECT`; `RELOAD` for the snapshot's global read lock |
+| `database.server.id` | — | Required: the replica id, unique among the server's replicas |
+| `database.ssl.mode` | `preferred` | `disabled` and `preferred` (connects without TLS); others are refused for now |
+| `database.include.list`, `database.exclude.list` | — | Database regular expressions |
+| `table.include.list`, `table.exclude.list` | — | `database.table` regular expressions; the snapshot reads tables in this list's order |
+| `column.include.list`, `column.exclude.list` | — | `database.table.column` |
+| `message.key.columns` | — | `database.table:col1,col2;…` |
+| `snapshot.mode` | `initial` | `initial`, `initial_only`, `no_data` (`schema_only`), `when_needed`, `never`, `always` |
+| `decimal.handling.mode`, `time.precision.mode`, `bigint.unsigned.handling.mode`, `binary.handling.mode` | `precise`, `adaptive_time_microseconds`, `long`, `bytes` | Debezium's values; `long` wraps `BIGINT UNSIGNED` above 2⁶³ as Java does |
+| `include.schema.changes` | `true` | Schema-change events on `<topic.prefix>` |
+| `skipped.operations` | `t` | MySQL writes no truncate event either way |
+| `schema.history.internal.file.filename` | `ekos-cdc.schema-history.jsonl` | The DDL statements applied, with their positions |
+
+**The schema history.** Binlog rows carry columns by position only, so ekos-cdc keeps each table's
+structure by replaying DDL (EKOS's `ekos-ddl-replay`), and records every statement with its binlog
+position. A restart rebuilds the structure as it was at the stored offset. A statement the model does not
+understand marks the tables it names as of unknown structure: their rows stop the connector with a message
+asking for a new snapshot, rather than being decoded with a stale structure.
+
+**The snapshot** takes `FLUSH TABLES WITH READ LOCK` just long enough to start a consistent-snapshot
+transaction and read the binlog position and each table's `SHOW CREATE TABLE`, then reads the rows with the
+lock released. Without `RELOAD` it runs without the lock and says so.
+
+**A quiet source.** The server sends a heartbeat after a second without events; outside a transaction
+ekos-cdc stores its position as the offset, so a reconcile waiting for the binlog's end sees it reached.
+
+**Foreign-key cascades are not in the binlog.** InnoDB applies `ON DELETE CASCADE` / `SET NULL` inside the
+storage engine and writes no row event for the child rows, so no binlog reader (Debezium included) sees
+them. A table whose rows change only through a cascade needs a batch mode, or the cascade written as
+statements.
+
+**Not supported yet:** compressed transactions (`binlog_transaction_compression=ON`), partial JSON
+updates (`binlog_row_value_options=PARTIAL_JSON`), spatial and `VECTOR` columns (left out of the events,
+reported by preflight), MySQL 8.4's tagged GTIDs, heartbeat action queries, incremental snapshots.

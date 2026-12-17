@@ -1,0 +1,37 @@
+name: kill-streaming
+description: kill -9 of ekos-cdc in the middle of streaming, with a 3,000-row transaction committed while it is down.
+databases: [mysql]
+live_only: true
+config: { snapshot.mode: no_data }
+tables: [KS]
+setup:
+  mysql:
+    - CREATE TABLE conf.ks (id int PRIMARY KEY, v varchar(20))
+steps:
+  - session: a
+    sql:
+      mysql:
+        - SET SESSION cte_max_recursion_depth = 20000
+        - "INSERT INTO ks WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) SELECT i, 'first' FROM n"
+        - COMMIT
+      mariadb:
+        - SET SESSION max_recursive_iterations = 20000
+        - "INSERT INTO ks WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) SELECT i, 'first' FROM n"
+        - COMMIT
+  - fault:
+      kill: sut
+      restart_after_ms: 3000
+      while_down:
+        - session: a
+          sql:
+            mysql:
+              - SET SESSION cte_max_recursion_depth = 20000
+              - "INSERT INTO ks WITH RECURSIVE n(i) AS (SELECT 3001 UNION ALL SELECT i + 1 FROM n WHERE i < 6000) SELECT i, 'down' FROM n"
+              - COMMIT
+            mariadb:
+              - SET SESSION max_recursive_iterations = 20000
+              - "INSERT INTO ks WITH RECURSIVE n(i) AS (SELECT 3001 UNION ALL SELECT i + 1 FROM n WHERE i < 6000) SELECT i, 'down' FROM n"
+              - COMMIT
+  - session: a
+    sql: ["UPDATE ks SET v = 'after' WHERE id <= 10", COMMIT]
+expect: { events: 6010 }

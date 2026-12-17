@@ -36,6 +36,7 @@ enum DbArg {
     Sqlserver,
     Postgres,
     Mysql,
+    Mariadb,
 }
 
 #[derive(Subcommand)]
@@ -127,6 +128,7 @@ fn main() -> Result<()> {
                 DbArg::Sqlserver => db::Kind::SqlServer,
                 DbArg::Postgres => db::Kind::Postgres,
                 DbArg::Mysql => db::Kind::MySql,
+                DbArg::Mariadb => db::Kind::MariaDb,
             };
             let env = run::Env {
                 sut_bin,
@@ -148,7 +150,7 @@ fn main() -> Result<()> {
                         continue;
                     }
                 };
-                if !s.databases.iter().any(|d| d == kind.name()) {
+                if !s.runs_on(kind.name()) {
                     println!("SKIP {} (not a {} scenario)", s.name, kind.name());
                     continue;
                 }
@@ -206,6 +208,7 @@ fn main() -> Result<()> {
                 DbArg::Sqlserver => db::Kind::SqlServer,
                 DbArg::Postgres => db::Kind::Postgres,
                 DbArg::Mysql => db::Kind::MySql,
+                DbArg::Mariadb => db::Kind::MariaDb,
             };
             let env = run::Env {
                 sut_bin,

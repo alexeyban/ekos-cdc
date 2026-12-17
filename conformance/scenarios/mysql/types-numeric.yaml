@@ -1,0 +1,23 @@
+name: types-numeric
+description: MySQL's integer, decimal, floating-point, bit, boolean and year types through the snapshot and streaming, signed and unsigned limits.
+databases: [mysql]
+tables: [NUM]
+setup:
+  mysql:
+    - >-
+      CREATE TABLE conf.num (id int PRIMARY KEY, t tinyint, tu tinyint unsigned, s smallint, su smallint unsigned,
+      m mediumint, mu mediumint unsigned, i int, iu int unsigned, b bigint, bu bigint unsigned, d12_4 decimal(12,4),
+      d5_2 decimal(5,2), d0 decimal(10), f float, dp double, bt1 bit(1), bt12 bit(12), bo bool, y year,
+      nn int NOT NULL DEFAULT 7)
+    - INSERT INTO conf.num VALUES (1, 12, 200, 1234, 60000, 8000000, 16000000, 123456789, 4000000000, 1234567890123456789, 18000000000000000000, 12345678.1234, 123.45, 42, 1.5, 3.141592653589793, b'1', b'101010101010', true, 2026, 1)
+    - INSERT INTO conf.num VALUES (2, -128, 0, -32768, 0, -8388608, 0, -2147483648, 0, -9223372036854775808, 0, -0.0001, -0.01, -1, -1.25e-30, -2.25e100, b'0', b'0', false, 1901, 2)
+    - INSERT INTO conf.num (id) VALUES (3)
+steps:
+  - session: a
+    sql:
+      - INSERT INTO num VALUES (11, 127, 255, 32767, 65535, 8388607, 16777215, 2147483647, 4294967295, 9223372036854775807, 18446744073709551615, 99999999.9999, 999.99, 9999999999, 3.4e38, -1.7e308, b'1', b'111111111111', true, 2155, 11)
+      - INSERT INTO num (id) VALUES (13)
+      - COMMIT
+  - session: a
+    sql: ["UPDATE num SET d12_4 = 1.5, f = 7, bu = 1 WHERE id = 11", COMMIT]
+expect: { events: 6 }
