@@ -182,3 +182,19 @@ logical replication slot with `pgoutput` through the replication protocol, in pu
 | `unavailable.value.placeholder` | `__debezium_unavailable_value` | An unchanged TOAST value when the replica identity is not `FULL` |
 | `skipped.operations` | `t` | `TRUNCATE` events are skipped unless `t` is removed (`none`) |
 | `status.update.interval.ms` | 10000 | Standby status updates: the slot is confirmed only to the last offset the pipeline stored |
+
+**Partitioned tables.** `pgoutput` publishes a partitioned table's changes under each leaf partition's
+name unless the publication sets `publish_via_partition_root = true`. Capture the root (`public.payment`)
+and create the publication with that option (a DBA does, then `publication.autocreate.mode=filtered`
+leaves it alone because it already lists the captured tables): the snapshot reads the root, and streamed
+changes carry the root's name.
+
+**Generated columns** are not in the write-ahead log unless published. A virtual one (PostgreSQL 18's
+default) never is: it is computed on read. A stored one is published from PostgreSQL 18 with
+`ALTER PUBLICATION … SET (publish_generated_columns = stored)`. Preflight reports each captured table with
+an unpublished generated column as `generated columns of <schema.table> (optional)`; ekos-lakehouse keeps
+such a table in a batch mode.
+
+**A quiet slot.** Outside a transaction ekos-cdc asks the server for a keepalive with each status
+update and stores its `wal_end` as the confirmed position: the slot releases WAL on a source whose
+captured tables do not change, and a reconcile waiting for the current WAL position sees it reached.

@@ -654,7 +654,11 @@ impl Connector {
                 last_status = Instant::now();
             }
             if last_status.elapsed() >= status_every {
-                Self::status(stream.as_mut(), last_lsn, confirmed).await?;
+                // Outside a transaction, ask the server to answer with a keepalive: its `wal_end`
+                // lets the position move on a quiet slot (a walsender sends keepalives on its own
+                // only when its receiver has been silent for half of `wal_sender_timeout`).
+                let reply = u8::from(cur.is_none());
+                Self::status_reply(stream.as_mut(), last_lsn, confirmed, reply).await?;
                 last_status = Instant::now();
             }
             let msg = match tokio::time::timeout(Duration::from_millis(500), stream.next()).await {
@@ -710,6 +714,15 @@ impl Connector {
         written: Lsn,
         flushed: Lsn,
     ) -> Result<()> {
+        Self::status_reply(stream, written, flushed, 0).await
+    }
+
+    async fn status_reply(
+        stream: Pin<&mut LogicalReplicationStream>,
+        written: Lsn,
+        flushed: Lsn,
+        reply: u8,
+    ) -> Result<()> {
         let now_pg = cdc_core::envelope::now().1 - PG_EPOCH_US;
         stream
             .standby_status_update(
@@ -717,7 +730,7 @@ impl Connector {
                 PgLsn::from(flushed.0),
                 PgLsn::from(flushed.0),
                 now_pg,
-                0,
+                reply,
             )
             .await
             .context("standby status update")

@@ -35,7 +35,9 @@ pub enum SrcType {
     ZonedTimestamp,
     /// `io.debezium.time.MicroDuration`.
     Duration,
-    /// Anything else (struct, array, map): kept as its JSON text.
+    /// An array of elements of one type (EKOS RFC 0307: PostgreSQL arrays).
+    Array(Box<SrcType>),
+    /// Anything else (struct, map): kept as its JSON text.
     Other,
 }
 
@@ -73,6 +75,7 @@ impl SrcType {
             _ => {}
         }
         match ty {
+            "array" => SrcType::Array(Box::new(SrcType::of(&field["items"]))),
             "int8" | "int16" | "int32" | "int64" => SrcType::Int,
             "float" | "float32" | "float64" | "double" => SrcType::Float,
             "boolean" => SrcType::Bool,
@@ -94,7 +97,8 @@ impl SrcType {
                 _ => PrimitiveType::Double,
             },
             SrcType::Bool => PrimitiveType::Boolean,
-            SrcType::Text | SrcType::Other => PrimitiveType::String,
+            // A table the sink creates holds an array as its JSON text.
+            SrcType::Text | SrcType::Other | SrcType::Array(_) => PrimitiveType::String,
             SrcType::Bytes => PrimitiveType::Binary,
             SrcType::Decimal { scale, precision } => PrimitiveType::Decimal {
                 precision: precision.unwrap_or(38).clamp(1, 38),
@@ -142,6 +146,8 @@ pub enum Value {
         value: i64,
         per_second: i64,
     },
+    /// An array's elements, decoded by its item type.
+    List(Vec<Value>),
 }
 
 /// An Iceberg cell, already in the column's physical representation.
@@ -158,6 +164,8 @@ pub enum Cell {
     Text(String),
     Bytes(Vec<u8>),
     Uuid(u128),
+    /// A list column's elements, each in the element type's representation.
+    List(Vec<Cell>),
 }
 
 fn unscaled_from_be(bytes: &[u8]) -> Result<i128> {
@@ -292,6 +300,17 @@ pub fn decode(v: &Json, t: &SrcType, placeholder: &str) -> Result<Option<Value>>
         SrcType::Bool => Value::Bool(v.as_bool().ok_or_else(bad)?),
         SrcType::Text => Value::Text(v.as_str().ok_or_else(bad)?.to_string()),
         SrcType::Other => Value::Text(v.to_string()),
+        SrcType::Array(item) => {
+            let items = v.as_array().ok_or_else(bad)?;
+            Value::List(
+                items
+                    .iter()
+                    // An element the change did not carry stays null (it is never one: arrays
+                    // are not TOASTed element by element).
+                    .map(|e| decode(e, item, placeholder).map(|d| d.unwrap_or(Value::Null)))
+                    .collect::<Result<Vec<_>>>()?,
+            )
+        }
         SrcType::Bytes => Value::Bytes(B64.decode(v.as_str().ok_or_else(bad)?)?),
         SrcType::Decimal { scale, .. } => {
             let b = B64.decode(v.as_str().ok_or_else(bad)?)?;
@@ -416,11 +435,46 @@ fn fit_i64(x: i128) -> Result<i64> {
 }
 
 /// Convert a decoded value to a column of Iceberg type `to`.
+/// A decoded list as JSON, for a text column.
+fn list_json(items: &[Value]) -> Json {
+    Json::Array(
+        items
+            .iter()
+            .map(|i| match i {
+                Value::Null => Json::Null,
+                Value::Int(n) => serde_json::json!(*n as i64),
+                Value::Float(f) => serde_json::json!(f),
+                Value::Bool(b) => serde_json::json!(b),
+                Value::Text(t) => serde_json::json!(t),
+                Value::Decimal(u, s) => serde_json::json!(decimal_text(*u, *s)),
+                Value::List(l) => list_json(l),
+                other => serde_json::json!(format!("{other:?}")),
+            })
+            .collect(),
+    )
+}
+
+/// A list value into a list column of `item` elements.
+pub fn convert_list(v: &Value, item: &PrimitiveType) -> Result<Cell> {
+    match v {
+        Value::Null => Ok(Cell::Null),
+        Value::List(items) => Ok(Cell::List(
+            items
+                .iter()
+                .map(|i| convert(i, item))
+                .collect::<Result<Vec<_>>>()?,
+        )),
+        other => bail!("{other:?} is not a list"),
+    }
+}
+
 pub fn convert(v: &Value, to: &PrimitiveType) -> Result<Cell> {
     use PrimitiveType as P;
     let no = || anyhow!("cannot write {v:?} to an Iceberg {to} column");
     Ok(match (v, to) {
         (Value::Null, _) => Cell::Null,
+        // A list into a text column (a table the sink created): its JSON text.
+        (Value::List(items), P::String) => Cell::Text(list_json(items).to_string()),
         (Value::WideDecimal(neg, d, s), P::Decimal { scale, .. }) => convert(
             &Value::Decimal(narrow(*neg, d, *s, *scale as i32)?, *scale as i32),
             to,
@@ -490,6 +544,10 @@ pub fn convert(v: &Value, to: &PrimitiveType) -> Result<Cell> {
         (Value::Bool(b), P::String) => Cell::Text(b.to_string()),
         (Value::Bytes(b), P::Binary | P::Fixed(_)) => Cell::Bytes(b.clone()),
         (Value::Text(t), P::Binary) => Cell::Bytes(t.as_bytes().to_vec()),
+        // EKOS RFC 0307: a delete's old tuple under PostgreSQL's DEFAULT replica identity carries
+        // only the key; a NOT NULL text-like column it left out comes as `""`, which no UUID is. The
+        // value is unknown, not empty.
+        (Value::Text(t), P::Uuid) if t.is_empty() => Cell::Null,
         (Value::Text(t), P::Uuid) => Cell::Uuid(
             u128::from_str_radix(&t.replace('-', ""), 16)
                 .map_err(|_| anyhow!("not a UUID: `{t}`"))?,

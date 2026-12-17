@@ -66,10 +66,109 @@ pub async fn run(cfg: &PostgresConfig, filters: &Filters) -> Result<Vec<Check>> 
         format!("{} table(s) match the filters", captured.len()),
         vec![],
     ));
+    let num: i64 = c
+        .query_one("SELECT current_setting('server_version_num')::int8", &[])
+        .await?
+        .get(0);
+    // PostgreSQL 18 publishes stored generated columns when the publication says so.
+    let pub_gen = num >= 180_000
+        && c.query_opt(
+            "SELECT 1 FROM pg_publication WHERE pubname = $1 AND pubgencols = 's'",
+            &[&cfg.publication],
+        )
+        .await?
+        .is_some();
     for t in captured {
         table(&c, &cfg.endpoint.user, t, &mut out).await?;
+        generated(&c, cfg, t, num, pub_gen, &mut out).await?;
     }
     Ok(out)
+}
+
+/// The name prefix of the per-table generated-column check; `lakehouse plan` keeps a table it
+/// fails in its batch mode (the check is optional: other tables still stream).
+pub const GENERATED_CHECK: &str = "generated columns of ";
+
+/// Generated columns are not in the WAL unless published: a virtual one never is (computed on read),
+/// a stored one only from PostgreSQL 18 with `publish_generated_columns = stored`. A column that is
+/// not published lands null in every change, so such a table is not captured whole.
+async fn generated(
+    c: &tokio_postgres::Client,
+    cfg: &PostgresConfig,
+    t: &PgTable,
+    server_num: i64,
+    published: bool,
+    out: &mut Vec<Check>,
+) -> Result<()> {
+    let name = format!("{}.{}", quote(&t.id.schema), quote(&t.id.table));
+    let rows = c
+        .query(
+            "SELECT attname::text, attgenerated::text FROM pg_attribute \
+             WHERE attrelid = $1::text::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated <> ''",
+            &[&name],
+        )
+        .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let virtual_cols: Vec<String> = rows
+        .iter()
+        .filter(|r| r.get::<_, String>(1) == "v")
+        .map(|r| r.get(0))
+        .collect();
+    let stored: Vec<String> = rows
+        .iter()
+        .filter(|r| r.get::<_, String>(1) == "s")
+        .map(|r| r.get(0))
+        .collect();
+    let label = format!("{GENERATED_CHECK}{}.{} (optional)", t.id.schema, t.id.table);
+    if !virtual_cols.is_empty() {
+        out.push(check(
+            label,
+            false,
+            format!(
+                "virtual generated columns {} are computed on read and never in the WAL: every change \
+                 would carry them null. Keep the table in a batch mode, or make them STORED",
+                virtual_cols.join(", ")
+            ),
+            vec![],
+        ));
+        return Ok(());
+    }
+    let (ok, detail, fix) = if published {
+        (
+            true,
+            format!(
+                "stored generated columns {} are published",
+                stored.join(", ")
+            ),
+            vec![],
+        )
+    } else if server_num >= 180_000 {
+        (
+            false,
+            format!(
+                "stored generated columns {} are not published: every change would carry them null",
+                stored.join(", ")
+            ),
+            vec![format!(
+                "ALTER PUBLICATION {} SET (publish_generated_columns = stored);",
+                quote(&cfg.publication)
+            )],
+        )
+    } else {
+        (
+            false,
+            format!(
+                "stored generated columns {}: PostgreSQL before 18 does not publish generated columns; \
+                 keep the table in a batch mode",
+                stored.join(", ")
+            ),
+            vec![],
+        )
+    };
+    out.push(check(label, ok, detail, fix));
+    Ok(())
 }
 
 async fn server(c: &tokio_postgres::Client, out: &mut Vec<Check>) -> Result<()> {
@@ -151,8 +250,15 @@ async fn slot(
     let active: bool = r.get(0);
     let status: Option<String> = r.get(1);
     let lost = status.as_deref() == Some("lost");
+    // In use: by the running connector (a plan re-made while it streams) or by another client, which
+    // would stop ekos-cdc at start. Reported, never blocking; a slot that lost WAL blocks.
+    let name = if active && !lost {
+        format!("slot {} (optional)", cfg.slot)
+    } else {
+        format!("slot {}", cfg.slot)
+    };
     out.push(check(
-        format!("slot {}", cfg.slot),
+        name,
         !active && !lost,
         format!(
             "exists, {}, WAL {}",

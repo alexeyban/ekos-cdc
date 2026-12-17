@@ -12,6 +12,16 @@
   Debezium 3.7.1 live (13 of PostgreSQL's own); `golden` mode in CI. `preflight` checks `wal_level`,
   `REPLICATION`, slots, `max_slot_wal_keep_size`, publication rights, `SELECT` and each table's replica
   identity; `import --from-debezium` takes over a Debezium connector's slot and offset.
+- Preflight's per-table check `generated columns of <schema.table> (optional)`: virtual generated columns
+  are never in the WAL, stored ones only with PostgreSQL 18's `publish_generated_columns = stored`. A slot
+  in use is reported without blocking (it may be the running connector's).
+- A quiet slot moves on: outside a transaction each status update asks for a keepalive, whose `wal_end`
+  becomes the confirmed position.
+- Iceberg sink: PostgreSQL arrays land in list columns (`list<string>`, numbers, booleans, decimals);
+  PostgreSQL's position is the `sequence` head.
+- End to end: Pagila (PostgreSQL 18.6) into ekos-lakehouse bronze through `lakehouse cdc run`, 14 tables
+  streamed and 2 batch (a virtual generated column, pgvector), 16 of 16 reconciled green with the
+  control after inserts, updates and hard deletes, the partitioned `payment` included.
 - The pipeline records the offset it stored last (`Metrics::offset_stored`), so a PostgreSQL slot is
   confirmed only past what was stored (RFC 0307 §4).
 - **SQL Server connector** (`io.debezium.connector.sqlserver.SqlServerConnector`, EKOS RFC 0305). It reads
