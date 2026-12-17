@@ -639,6 +639,7 @@ impl Connector {
         let mut last_lsn = start;
         let mut confirmed = start;
         let mut last_status = Instant::now();
+        let mut last_idle = Instant::now();
         let status_every = Duration::from_millis(self.cfg.status_update_interval_ms.max(100));
         loop {
             if self.stop.load(Ordering::Relaxed) {
@@ -669,7 +670,30 @@ impl Connector {
                         .await?;
                 }
                 ReplicationMessage::PrimaryKeepAlive(k) => {
-                    last_lsn = last_lsn.max(Lsn(k.wal_end()));
+                    let end = Lsn(k.wal_end());
+                    last_lsn = last_lsn.max(end);
+                    // Outside a transaction, the server has sent everything before `wal_end`: the
+                    // position may move there even when nothing captured changed (a quiet source, or
+                    // only other databases writing), so the slot's WAL is released and a reconcile
+                    // waiting for the current WAL position sees it reached.
+                    if cur.is_none()
+                        && batch.is_empty()
+                        && end > self.confirm_end
+                        && last_idle.elapsed() >= status_every
+                    {
+                        self.confirm_end = end;
+                        last_idle = Instant::now();
+                        let p = Position {
+                            lsn_proc: end,
+                            lsn_commit: self.last_end.unwrap_or(Lsn::ZERO),
+                            tx_final: end,
+                            confirmed: end,
+                            tx_id: None,
+                            ts_usec: self.last_ts_us,
+                            snapshot_completed: true,
+                        };
+                        self.send(SourceMsg::Offset(p.to_json())).await?;
+                    }
                     if k.reply() == 1 {
                         Self::status(stream.as_mut(), last_lsn, confirmed).await?;
                         last_status = Instant::now();
