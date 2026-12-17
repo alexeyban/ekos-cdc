@@ -57,7 +57,7 @@ impl Mem {
 fn perf_scenario() -> Scenario {
     let yaml = r#"
 name: perf
-databases: [oracle, sqlserver, postgres]
+databases: [oracle, sqlserver, postgres, mysql]
 config: { snapshot.mode: no_data }
 tables: [PERF]
 setup:
@@ -67,6 +67,8 @@ setup:
     - CREATE TABLE APP.PERF (ID int PRIMARY KEY, V varchar(50), N numeric(12,2), D date, TS datetime2(6))
   postgres:
     - CREATE TABLE app.perf (id int PRIMARY KEY, v varchar(50), n numeric(12,2), d date, ts timestamp(6))
+  mysql:
+    - CREATE TABLE conf.perf (id int PRIMARY KEY, v varchar(50), n decimal(12,2), d date, ts datetime(6))
 "#;
     serde_yaml::from_str(yaml).expect("the perf scenario parses")
 }
@@ -98,14 +100,24 @@ fn load_sql(kind: Kind, first: i64, tx: i64, rows: i64) -> String {
                mod(i + {first}, 1000) + 0.25, DATE '2026-12-15', clock_timestamp() FROM generate_series(1, {rows}) j; \
                COMMIT; END LOOP; END $$"
         ),
+        // A procedure commits per transaction; the harness creates it, then calls it as admin.
+        Kind::MySql => format!("CALL conf.ekos_perf_load({first}, {tx}, {rows})"),
     }
 }
+
+/// MySQL's load procedure (EKOS RFC 0306): `tx` transactions of `rows` rows from transaction `first`.
+const MYSQL_PERF_PROC: &str = "CREATE PROCEDURE conf.ekos_perf_load(IN first INT, IN tx INT, IN rws INT) \
+BEGIN DECLARE i INT DEFAULT 0; DECLARE j INT; \
+WHILE i < tx DO START TRANSACTION; SET j = 1; \
+WHILE j <= rws DO INSERT INTO conf.perf VALUES ((i + first) * rws + j, CONCAT('row ', (i + first) * rws + j), \
+MOD(i + first, 1000) + 0.25, '2026-12-15', NOW(6)); SET j = j + 1; END WHILE; COMMIT; SET i = i + 1; END WHILE; END";
 
 fn connect_container(kind: Kind) -> &'static str {
     match kind {
         Kind::Oracle => "ekos-cdc-conf-connect-1",
         Kind::SqlServer => "ekos-cdc-conf-mssql-connect-1",
         Kind::Postgres => "ekos-cdc-conf-pg-connect-1",
+        Kind::MySql => "ekos-cdc-conf-mysql-connect-1",
     }
 }
 
@@ -222,6 +234,12 @@ fn one(env: &Env, tool: &str, spec: &PerfSpec, dir: &std::path::Path) -> Result<
                 }
                 Kind::Postgres => {
                     let mut c = db::open(env.kind, &env.endpoints)?;
+                    c.admin(&load_sql(env.kind, 0, tx_n, rows))?;
+                }
+                Kind::MySql => {
+                    let mut c = db::open(env.kind, &env.endpoints)?;
+                    c.admin("DROP PROCEDURE IF EXISTS conf.ekos_perf_load")?;
+                    c.admin(MYSQL_PERF_PROC)?;
                     c.admin(&load_sql(env.kind, 0, tx_n, rows))?;
                 }
                 Kind::SqlServer => {

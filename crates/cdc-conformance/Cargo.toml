@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 postgres = "0.19"
+mysql.workspace = true
 tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls"] }
 tokio.workspace = true
 tokio-util = { version = "0.7", features = ["compat"] }

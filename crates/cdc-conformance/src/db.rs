@@ -22,6 +22,7 @@ pub enum Kind {
     Oracle,
     SqlServer,
     Postgres,
+    MySql,
 }
 
 impl Kind {
@@ -30,6 +31,7 @@ impl Kind {
             Kind::Oracle => "oracle",
             Kind::SqlServer => "sqlserver",
             Kind::Postgres => "postgres",
+            Kind::MySql => "mysql",
         }
     }
 }
@@ -76,6 +78,15 @@ impl Endpoints {
                 db_port_external: 55450,
                 admin_password: "Ekos-local-only1".into(),
             },
+            Kind::MySql => Endpoints {
+                connect_url: "http://127.0.0.1:58383".into(),
+                kafka_external: "127.0.0.1:59392".into(),
+                kafka_internal: "kafka:29092".into(),
+                db_host_internal: "mysql".into(),
+                db_host_external: "127.0.0.1".into(),
+                db_port_external: 53316,
+                admin_password: "Ekos-local-only1".into(),
+            },
         }
     }
 }
@@ -105,6 +116,7 @@ pub fn open(kind: Kind, e: &Endpoints) -> Result<Box<dyn Db>> {
         Kind::Oracle => Box::new(OracleDb::new(e.clone())),
         Kind::SqlServer => Box::new(SqlServerDb::new(e.clone())?),
         Kind::Postgres => Box::new(PostgresDb::new(e.clone())),
+        Kind::MySql => Box::new(MySqlDb::new(e.clone())),
     })
 }
 
@@ -675,5 +687,166 @@ impl Db for PostgresDb {
 
     fn sentinel_topic(&self, prefix: &str) -> String {
         format!("{prefix}.app.{}", SENTINEL.to_lowercase())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- MySQL
+
+const MYSQL_DB: &str = "conf";
+
+/// MySQL (EKOS RFC 0306): tables in database `conf`; each tool registers as a replica with its own
+/// `database.server.id`.
+pub struct MySqlDb {
+    e: Endpoints,
+    sessions: HashMap<String, mysql::Conn>,
+    admin: Option<mysql::Conn>,
+    marker: Option<mysql::Conn>,
+}
+
+impl MySqlDb {
+    fn new(e: Endpoints) -> Self {
+        MySqlDb {
+            e,
+            sessions: HashMap::new(),
+            admin: None,
+            marker: None,
+        }
+    }
+
+    fn connect(&self, user: &str, password: &str, autocommit: bool) -> Result<mysql::Conn> {
+        use mysql::prelude::Queryable;
+        let opts = mysql::OptsBuilder::new()
+            .ip_or_hostname(Some(self.e.db_host_external.clone()))
+            .tcp_port(self.e.db_port_external)
+            .user(Some(user))
+            .pass(Some(password))
+            .db_name(Some(MYSQL_DB));
+        let mut c = mysql::Conn::new(opts).with_context(|| format!("connect {user}@{MYSQL_DB}"))?;
+        c.query_drop("SET time_zone = '+00:00'")?;
+        if !autocommit {
+            c.query_drop("SET autocommit = 0")?;
+        }
+        Ok(c)
+    }
+
+    fn exec(c: &mut mysql::Conn, sql: &str) -> Result<()> {
+        use mysql::prelude::Queryable;
+        let t = sql.trim().trim_end_matches(';');
+        c.query_drop(t).with_context(|| format!("SQL failed: {t}"))
+    }
+
+    fn admin_conn(&mut self) -> Result<&mut mysql::Conn> {
+        if self.admin.is_none() {
+            let pw = self.e.admin_password.clone();
+            self.admin = Some(self.connect("root", &pw, true)?);
+        }
+        Ok(self.admin.as_mut().expect("set"))
+    }
+}
+
+impl Db for MySqlDb {
+    fn kind(&self) -> Kind {
+        Kind::MySql
+    }
+
+    fn setup(&mut self, s: &Scenario) -> Result<()> {
+        use mysql::prelude::Queryable;
+        let c = self.admin_conn()?;
+        // Every table of `conf`, not only this scenario's: the snapshot reads all captured tables.
+        let tables: Vec<String> = c.query(format!(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = '{MYSQL_DB}'"
+        ))?;
+        Self::exec(c, "SET FOREIGN_KEY_CHECKS = 0")?;
+        for t in tables {
+            Self::exec(c, &format!("DROP TABLE `{MYSQL_DB}`.`{t}`"))?;
+        }
+        Self::exec(c, "SET FOREIGN_KEY_CHECKS = 1")?;
+        Self::exec(
+            c,
+            &format!(
+                "CREATE TABLE `{MYSQL_DB}`.{} (id int PRIMARY KEY, label varchar(20))",
+                SENTINEL.to_lowercase()
+            ),
+        )?;
+        for st in s.setup_for("mysql") {
+            Self::exec(c, &st).with_context(|| format!("setup failed: {st}"))?;
+        }
+        Ok(())
+    }
+
+    fn session(&mut self, name: &str, sql: &str) -> Result<()> {
+        if !self.sessions.contains_key(name) {
+            let c = self.connect("app", "App-local-only1", false)?;
+            self.sessions.insert(name.to_string(), c);
+        }
+        let c = self.sessions.get_mut(name).expect("inserted");
+        Self::exec(c, sql)
+    }
+
+    fn end_sessions(&mut self) {
+        for (_, mut c) in self.sessions.drain() {
+            let _ = Self::exec(&mut c, "ROLLBACK");
+        }
+    }
+
+    fn admin(&mut self, sql: &str) -> Result<()> {
+        let c = self.admin_conn()?;
+        Self::exec(c, sql)
+    }
+
+    fn marker(&mut self, id: i64, label: &str) -> Result<()> {
+        if self.marker.is_none() {
+            self.marker = Some(self.connect("app", "App-local-only1", true)?);
+        }
+        let c = self.marker.as_mut().expect("set");
+        Self::exec(
+            c,
+            &format!(
+                "INSERT INTO {} VALUES ({id}, '{label}')",
+                SENTINEL.to_lowercase()
+            ),
+        )
+    }
+
+    fn common_config(&self, s: &Scenario) -> BTreeMap<String, String> {
+        let tables = s
+            .tables
+            .iter()
+            .map(|t| format!("{MYSQL_DB}.{}", t.to_lowercase()))
+            .chain([format!("{MYSQL_DB}.{}", SENTINEL.to_lowercase())])
+            .collect::<Vec<_>>()
+            .join(",");
+        BTreeMap::from([
+            (
+                "connector.class".into(),
+                "io.debezium.connector.mysql.MySqlConnector".into(),
+            ),
+            ("database.include.list".into(), MYSQL_DB.into()),
+            ("table.include.list".into(), tables),
+        ])
+    }
+
+    fn ref_connection(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("database.hostname".into(), self.e.db_host_internal.clone()),
+            ("database.port".into(), "3306".into()),
+            ("database.user".into(), "dbzuser".into()),
+            ("database.password".into(), "Dbz-local-only1".into()),
+            ("database.server.id".into(), "5401".into()),
+        ])
+    }
+
+    fn sut_connection(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("database.hostname".into(), self.e.db_host_external.clone()),
+            ("database.port".into(), self.e.db_port_external.to_string()),
+            ("database.user".into(), "ekoscdc".into()),
+            ("database.password".into(), "Ekoscdc-local-only1".into()),
+            ("database.server.id".into(), "5402".into()),
+        ])
+    }
+
+    fn sentinel_topic(&self, prefix: &str) -> String {
+        format!("{prefix}.{MYSQL_DB}.{}", SENTINEL.to_lowercase())
     }
 }

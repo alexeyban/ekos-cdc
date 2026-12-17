@@ -35,6 +35,7 @@ enum DbArg {
     Oracle,
     Sqlserver,
     Postgres,
+    Mysql,
 }
 
 #[derive(Subcommand)]
@@ -125,6 +126,7 @@ fn main() -> Result<()> {
                 DbArg::Oracle => db::Kind::Oracle,
                 DbArg::Sqlserver => db::Kind::SqlServer,
                 DbArg::Postgres => db::Kind::Postgres,
+                DbArg::Mysql => db::Kind::MySql,
             };
             let env = run::Env {
                 sut_bin,
@@ -203,6 +205,7 @@ fn main() -> Result<()> {
                 DbArg::Oracle => db::Kind::Oracle,
                 DbArg::Sqlserver => db::Kind::SqlServer,
                 DbArg::Postgres => db::Kind::Postgres,
+                DbArg::Mysql => db::Kind::MySql,
             };
             let env = run::Env {
                 sut_bin,

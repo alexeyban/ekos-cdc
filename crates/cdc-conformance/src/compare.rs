@@ -97,6 +97,11 @@ pub fn is_window_marker(r: &Rec) -> bool {
 }
 
 pub fn is_snapshot(r: &Rec) -> bool {
+    // A data event: schema-change events (MySQL writes one per table during its snapshot) carry
+    // `source.snapshot` too, but no `op` (EKOS RFC 0306).
+    if !r.value["payload"]["op"].is_string() {
+        return false;
+    }
     let s = &r.value["payload"]["source"]["snapshot"];
     matches!(
         s.as_str(),

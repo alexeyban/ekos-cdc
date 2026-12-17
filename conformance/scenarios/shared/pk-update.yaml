@@ -1,7 +1,7 @@
 name: pk-update
 description: An update that changes the primary key.
 config: { snapshot.mode: no_data }
-databases: [oracle, sqlserver, postgres]
+databases: [oracle, sqlserver, postgres, mysql]
 tables: [PKU]
 setup:
   oracle:
@@ -13,6 +13,9 @@ setup:
   postgres:
     - CREATE TABLE app.pku (id int PRIMARY KEY, v varchar(10))
     - INSERT INTO app.pku VALUES (1, 'one')
+  mysql:
+    - CREATE TABLE conf.pku (id int PRIMARY KEY, v varchar(10))
+    - INSERT INTO conf.pku VALUES (1, 'one')
 steps:
   - session: a
     sql: ["UPDATE pku SET id = 2 WHERE id = 1", COMMIT]

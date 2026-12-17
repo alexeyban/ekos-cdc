@@ -1,0 +1,59 @@
+# Conformance environment for the MySQL connector (EKOS RFC 0306): MySQL 8.4 with the row-based binlog and
+# GTIDs, Kafka (KRaft, one node) and Kafka Connect with the pinned Debezium, which bundles its MySQL
+# connector. ekos-cdc runs on the host. Local only: weak passwords, ports bound to loopback. Ports differ from
+# the other compose files so the environments can run at once.
+#   docker compose -f compose/mysql.yaml up -d && scripts/prepare-mysql.sh
+name: ekos-cdc-conf-mysql
+services:
+  mysql:
+    image: mysql@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00  # 8.4
+    command:
+      - --server-id=1
+      - --log-bin=mysql-bin
+      - --binlog-format=ROW
+      - --binlog-row-image=FULL
+      - --gtid-mode=ON
+      - --enforce-gtid-consistency=ON
+      - --default-time-zone=+00:00
+    environment:
+      MYSQL_ROOT_PASSWORD: Ekos-local-only1
+      TZ: UTC
+    ports: ["127.0.0.1:53316:3306"]
+    volumes: [mysqldata:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -uroot -pEkos-local-only1 --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+  kafka:
+    image: apache/kafka:4.4.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://127.0.0.1:59392
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports: ["127.0.0.1:59392:9092"]
+  connect:
+    image: quay.io/debezium/connect:3.7.1.Final
+    depends_on: [kafka, mysql]
+    environment:
+      BOOTSTRAP_SERVERS: kafka:29092
+      GROUP_ID: conformance
+      CONFIG_STORAGE_TOPIC: _connect_configs
+      OFFSET_STORAGE_TOPIC: _connect_offsets
+      STATUS_STORAGE_TOPIC: _connect_status
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_FLUSH_INTERVAL_MS: 1000
+    ports: ["127.0.0.1:58383:8083"]
+volumes:
+  mysqldata:

@@ -2,7 +2,7 @@ name: keys
 description: Composite primary key, a table without a key, and message.key.columns on a keyless table.
 config:
   message.key.columns: "APP.KEYED_BY_CONFIG:CODE"
-databases: [oracle, sqlserver, postgres]
+databases: [oracle, sqlserver, postgres, mysql]
 tables: [COMPOSITE, NOKEY, KEYED_BY_CONFIG]
 setup:
   oracle:
@@ -28,6 +28,13 @@ setup:
     - INSERT INTO app.composite VALUES (1, 'x', 'seed')
     - INSERT INTO app.nokey VALUES (1, 'seed')
     - INSERT INTO app.keyed_by_config VALUES ('K1', 1)
+  mysql:
+    - CREATE TABLE conf.composite (a smallint NOT NULL, b varchar(10) NOT NULL, v varchar(10), PRIMARY KEY (a, b))
+    - CREATE TABLE conf.nokey (a smallint, b varchar(10))
+    - CREATE TABLE conf.keyed_by_config (code varchar(10), v smallint)
+    - INSERT INTO conf.composite VALUES (1, 'x', 'seed')
+    - INSERT INTO conf.nokey VALUES (1, 'seed')
+    - INSERT INTO conf.keyed_by_config VALUES ('K1', 1)
 steps:
   - session: a
     sql:
