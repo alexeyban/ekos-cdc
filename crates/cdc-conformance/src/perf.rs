@@ -57,7 +57,7 @@ impl Mem {
 fn perf_scenario() -> Scenario {
     let yaml = r#"
 name: perf
-databases: [oracle, sqlserver]
+databases: [oracle, sqlserver, postgres]
 config: { snapshot.mode: no_data }
 tables: [PERF]
 setup:
@@ -65,6 +65,8 @@ setup:
     - CREATE TABLE perf (id NUMBER(10) PRIMARY KEY, v VARCHAR2(50), n NUMBER(12,2), d DATE, ts TIMESTAMP(6))
   sqlserver:
     - CREATE TABLE APP.PERF (ID int PRIMARY KEY, V varchar(50), N numeric(12,2), D date, TS datetime2(6))
+  postgres:
+    - CREATE TABLE app.perf (id int PRIMARY KEY, v varchar(50), n numeric(12,2), d date, ts timestamp(6))
 "#;
     serde_yaml::from_str(yaml).expect("the perf scenario parses")
 }
@@ -88,6 +90,14 @@ fn load_sql(kind: Kind, first: i64, tx: i64, rows: i64) -> String {
                WHILE @j <= {rows} BEGIN INSERT INTO APP.PERF VALUES ((@i + {first}) * {rows} + @j, CONCAT('row ', (@i + {first}) * {rows} + @j), \
                ((@i + {first}) % 1000) + 0.25, '2026-12-15', SYSDATETIME()); SET @j += 1; END; COMMIT; SET @i += 1; END"
         ),
+        // A `DO` block may commit when no transaction wraps it: run as admin, one commit per
+        // transaction of `rows` rows.
+        Kind::Postgres => format!(
+            "DO $$ BEGIN FOR i IN 0..{tx} - 1 LOOP \
+               INSERT INTO app.perf SELECT (i + {first}) * {rows} + j, 'row ' || ((i + {first}) * {rows} + j), \
+               mod(i + {first}, 1000) + 0.25, DATE '2026-12-15', clock_timestamp() FROM generate_series(1, {rows}) j; \
+               COMMIT; END LOOP; END $$"
+        ),
     }
 }
 
@@ -95,6 +105,7 @@ fn connect_container(kind: Kind) -> &'static str {
     match kind {
         Kind::Oracle => "ekos-cdc-conf-connect-1",
         Kind::SqlServer => "ekos-cdc-conf-mssql-connect-1",
+        Kind::Postgres => "ekos-cdc-conf-pg-connect-1",
     }
 }
 
@@ -193,7 +204,10 @@ fn one(env: &Env, tool: &str, spec: &PerfSpec, dir: &std::path::Path) -> Result<
     };
     let idle_mem = mem.sample();
     // Load: PL/SQL in one round trip, sampled memory meanwhile.
-    let topic = sentinel.replace(db::SENTINEL, "PERF");
+    // The load table's topic beside the sentinel's, in the same case (`perf` in PostgreSQL).
+    let topic = sentinel
+        .replace(db::SENTINEL, "PERF")
+        .replace(&db::SENTINEL.to_lowercase(), "perf");
     let total_events = (spec.transactions * spec.rows_per_tx) as i64;
     let gen_start = Instant::now();
     let (tx_n, rows) = (spec.transactions as i64, spec.rows_per_tx as i64);
@@ -205,6 +219,10 @@ fn one(env: &Env, tool: &str, spec: &PerfSpec, dir: &std::path::Path) -> Result<
                 Kind::Oracle => {
                     let mut c = db::open(env.kind, &env.endpoints)?;
                     c.session("load", &load_sql(env.kind, 0, tx_n, rows))?;
+                }
+                Kind::Postgres => {
+                    let mut c = db::open(env.kind, &env.endpoints)?;
+                    c.admin(&load_sql(env.kind, 0, tx_n, rows))?;
                 }
                 Kind::SqlServer => {
                     let share = tx_n / SQLSERVER_SESSIONS;

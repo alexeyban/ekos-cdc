@@ -143,6 +143,8 @@ const POSITION_FIELDS: &[(&str, &str)] = &[
     ("scn", "scn"),
     ("commit_lsn", "lsn"),
     ("change_lsn", "lsn"),
+    // PostgreSQL (EKOS RFC 0307).
+    ("lsn", "lsn"),
     ("commit_scn", "scn"),
     ("start_scn", "scn"),
     ("txId", "tx"),
@@ -169,7 +171,7 @@ pub fn normalise(
     };
     recs.iter()
         // The sentinel table carries the harness's own readiness and quiesce markers.
-        .filter(|r| !r.topic.ends_with(".CONF_SENTINEL"))
+        .filter(|r| !crate::db::is_sentinel_topic(&r.topic))
         // RFC 0304: each tool writes its own incremental-snapshot watermarks to the signal table
         // (ids and times of its own), and both tools see both tools' rows.
         .filter(|r| !is_window_marker(r))
@@ -206,10 +208,22 @@ pub fn normalise(
                 .and_then(Json::as_object_mut)
             {
                 if snapshot {
-                    // `commit_lsn`: SQL Server's snapshot position (EKOS RFC 0305).
-                    for f in ["scn", "commit_lsn", "ts_ms", "ts_us", "ts_ns", "snapshot"] {
-                        if src.contains_key(f) {
-                            src.insert(f.into(), json!("<snapshot>"));
+                    // `commit_lsn`: SQL Server's snapshot position (EKOS RFC 0305). PostgreSQL's
+                    // snapshot `lsn` / `sequence` / `txId` are each tool's own slot's consistent point
+                    // and its own snapshot transaction (EKOS RFC 0307): they differ between two
+                    // Debezium instances too.
+                    let postgres = src.get("connector") == Some(&json!("postgresql"));
+                    let pg_fields: &[&str] = if postgres {
+                        &["lsn", "sequence", "txId"]
+                    } else {
+                        &[]
+                    };
+                    for f in ["scn", "commit_lsn", "ts_ms", "ts_us", "ts_ns", "snapshot"]
+                        .iter()
+                        .chain(pg_fields)
+                    {
+                        if src.contains_key(*f) {
+                            src.insert((*f).into(), json!("<snapshot>"));
                         }
                     }
                 }
@@ -642,7 +656,7 @@ mod tests {
                 let mut planted = recs.clone();
                 if let Some(r) = planted.iter_mut().find(|r| {
                     r.topic.matches('.').count() >= 2
-                        && !r.topic.ends_with("CONF_SENTINEL")
+                        && !crate::db::is_sentinel_topic(&r.topic)
                         && r.value["payload"]["op"] != json!("r")
                         && r.value["payload"]["after"].is_object()
                 }) {

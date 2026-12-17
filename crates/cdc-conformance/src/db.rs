@@ -8,10 +8,20 @@ use std::collections::{BTreeMap, HashMap};
 
 pub const SENTINEL: &str = "CONF_SENTINEL";
 
+/// Whether `topic` is a sentinel table's: `….CONF_SENTINEL`, or `….conf_sentinel` where unquoted
+/// names fold to lower case (PostgreSQL).
+pub fn is_sentinel_topic(topic: &str) -> bool {
+    topic
+        .rsplit('.')
+        .next()
+        .is_some_and(|t| t.eq_ignore_ascii_case(SENTINEL))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Oracle,
     SqlServer,
+    Postgres,
 }
 
 impl Kind {
@@ -19,6 +29,7 @@ impl Kind {
         match self {
             Kind::Oracle => "oracle",
             Kind::SqlServer => "sqlserver",
+            Kind::Postgres => "postgres",
         }
     }
 }
@@ -56,6 +67,15 @@ impl Endpoints {
                 db_port_external: 51433,
                 admin_password: "Ekos-local-only1".into(),
             },
+            Kind::Postgres => Endpoints {
+                connect_url: "http://127.0.0.1:58283".into(),
+                kafka_external: "127.0.0.1:59292".into(),
+                kafka_internal: "kafka:29092".into(),
+                db_host_internal: "postgres".into(),
+                db_host_external: "127.0.0.1".into(),
+                db_port_external: 55450,
+                admin_password: "Ekos-local-only1".into(),
+            },
         }
     }
 }
@@ -84,6 +104,7 @@ pub fn open(kind: Kind, e: &Endpoints) -> Result<Box<dyn Db>> {
     Ok(match kind {
         Kind::Oracle => Box::new(OracleDb::new(e.clone())),
         Kind::SqlServer => Box::new(SqlServerDb::new(e.clone())?),
+        Kind::Postgres => Box::new(PostgresDb::new(e.clone())),
     })
 }
 
@@ -451,5 +472,208 @@ impl Db for SqlServerDb {
 
     fn sentinel_topic(&self, prefix: &str) -> String {
         format!("{prefix}.{SQLSERVER_DB}.APP.{SENTINEL}")
+    }
+}
+
+// ----------------------------------------------------------------------------------------- PostgreSQL
+
+const POSTGRES_DB: &str = "conf";
+
+/// PostgreSQL (EKOS RFC 0307): tables in schema `app`, owned by `app`; each tool has its own slot and
+/// publication (`dbz_slot` / `dbz_pub`, `ekos_slot` / `ekos_pub`), dropped with the tables at setup so
+/// every run starts from a fresh snapshot.
+pub struct PostgresDb {
+    e: Endpoints,
+    /// Each session's client and whether it holds an open transaction.
+    sessions: HashMap<String, (postgres::Client, bool)>,
+    admin: Option<postgres::Client>,
+    marker: Option<postgres::Client>,
+}
+
+impl PostgresDb {
+    fn new(e: Endpoints) -> Self {
+        PostgresDb {
+            e,
+            sessions: HashMap::new(),
+            admin: None,
+            marker: None,
+        }
+    }
+
+    fn connect(&self, user: &str, password: &str) -> Result<postgres::Client> {
+        let url = format!(
+            "host={} port={} dbname={POSTGRES_DB} user={user} password={password}",
+            self.e.db_host_external, self.e.db_port_external
+        );
+        let mut c = postgres::Client::connect(&url, postgres::NoTls)
+            .with_context(|| format!("connect {user}@{POSTGRES_DB}"))?;
+        c.batch_execute("SET search_path = app")?;
+        Ok(c)
+    }
+
+    /// Statements run in an explicit transaction until `COMMIT` / `ROLLBACK`, as a session in the
+    /// other databases does (`SET IMPLICIT_TRANSACTIONS ON`, Oracle's default).
+    fn run_session(c: &mut postgres::Client, open: &mut bool, sql: &str) -> Result<()> {
+        let t = sql.trim().trim_end_matches(';');
+        match t.to_ascii_uppercase().as_str() {
+            "COMMIT" | "ROLLBACK" => {
+                if *open {
+                    c.batch_execute(t)?;
+                }
+                *open = false;
+            }
+            _ => {
+                if !*open {
+                    c.batch_execute("BEGIN")?;
+                    *open = true;
+                }
+                c.batch_execute(t)
+                    .with_context(|| format!("SQL failed: {t}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn admin_client(&mut self) -> Result<&mut postgres::Client> {
+        if self.admin.is_none() {
+            let pw = self.e.admin_password.clone();
+            self.admin = Some(self.connect("postgres", &pw)?);
+        }
+        Ok(self.admin.as_mut().expect("set"))
+    }
+}
+
+impl Db for PostgresDb {
+    fn kind(&self) -> Kind {
+        Kind::Postgres
+    }
+
+    fn setup(&mut self, s: &Scenario) -> Result<()> {
+        let c = self.admin_client()?;
+        // Slots first: a slot left by the previous run would be reused by name and decoded from a
+        // position before this run's publication existed ("publication does not exist"). A tool still
+        // shutting down holds its slot active: end its walsender, then drop every slot.
+        c.batch_execute(
+            "SELECT pg_terminate_backend(active_pid) FROM pg_replication_slots \
+             WHERE database = 'conf' AND active",
+        )?;
+        for _ in 0..50 {
+            let active: i64 = c
+                .query_one(
+                    "SELECT count(*) FROM pg_replication_slots WHERE database = 'conf' AND active",
+                    &[],
+                )?
+                .get(0);
+            if active == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        c.batch_execute(
+            "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots \
+             WHERE database = 'conf'",
+        )?;
+        for row in c.query("SELECT pubname FROM pg_publication", &[])? {
+            let name: String = row.get(0);
+            c.batch_execute(&format!("DROP PUBLICATION \"{name}\""))?;
+        }
+        // Every table of schema `app`, not only this scenario's: the snapshot reads all of them.
+        for row in c.query(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'app'",
+            &[],
+        )? {
+            let name: String = row.get(0);
+            c.batch_execute(&format!("DROP TABLE app.\"{name}\" CASCADE"))?;
+        }
+        c.batch_execute("SET ROLE app")?;
+        c.batch_execute(&format!(
+            "CREATE TABLE app.{} (id int PRIMARY KEY, label varchar(20))",
+            SENTINEL.to_lowercase()
+        ))?;
+        for st in s.setup_for("postgres") {
+            c.batch_execute(&st)
+                .with_context(|| format!("setup failed: {st}"))?;
+        }
+        c.batch_execute("RESET ROLE")?;
+        Ok(())
+    }
+
+    fn session(&mut self, name: &str, sql: &str) -> Result<()> {
+        if !self.sessions.contains_key(name) {
+            let c = self.connect("app", "App-local-only1")?;
+            self.sessions.insert(name.to_string(), (c, false));
+        }
+        let (c, open) = self.sessions.get_mut(name).expect("inserted");
+        Self::run_session(c, open, sql)
+    }
+
+    fn end_sessions(&mut self) {
+        for (_, (mut c, _)) in self.sessions.drain() {
+            let _ = c.batch_execute("ROLLBACK");
+        }
+    }
+
+    fn admin(&mut self, sql: &str) -> Result<()> {
+        let c = self.admin_client()?;
+        c.batch_execute(sql)
+            .with_context(|| format!("SQL failed: {sql}"))
+    }
+
+    fn marker(&mut self, id: i64, label: &str) -> Result<()> {
+        if self.marker.is_none() {
+            self.marker = Some(self.connect("app", "App-local-only1")?);
+        }
+        let c = self.marker.as_mut().expect("set");
+        c.batch_execute(&format!(
+            "INSERT INTO app.{} VALUES ({id}, '{label}')",
+            SENTINEL.to_lowercase()
+        ))?;
+        Ok(())
+    }
+
+    fn common_config(&self, s: &Scenario) -> BTreeMap<String, String> {
+        let tables = s
+            .tables
+            .iter()
+            .map(|t| format!("app.{}", t.to_lowercase()))
+            .chain([format!("app.{}", SENTINEL.to_lowercase())])
+            .collect::<Vec<_>>()
+            .join(",");
+        BTreeMap::from([
+            (
+                "connector.class".into(),
+                "io.debezium.connector.postgresql.PostgresConnector".into(),
+            ),
+            ("database.dbname".into(), POSTGRES_DB.into()),
+            ("plugin.name".into(), "pgoutput".into()),
+            ("publication.autocreate.mode".into(), "filtered".into()),
+            ("table.include.list".into(), tables),
+        ])
+    }
+
+    fn ref_connection(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("database.hostname".into(), self.e.db_host_internal.clone()),
+            ("database.port".into(), "5432".into()),
+            ("database.user".into(), "dbzuser".into()),
+            ("database.password".into(), "Dbz-local-only1".into()),
+            ("slot.name".into(), "dbz_slot".into()),
+            ("publication.name".into(), "dbz_pub".into()),
+        ])
+    }
+
+    fn sut_connection(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("database.hostname".into(), self.e.db_host_external.clone()),
+            ("database.port".into(), self.e.db_port_external.to_string()),
+            ("database.user".into(), "ekoscdc".into()),
+            ("database.password".into(), "Ekoscdc-local-only1".into()),
+            ("slot.name".into(), "ekos_slot".into()),
+            ("publication.name".into(), "ekos_pub".into()),
+        ])
+    }
+
+    fn sentinel_topic(&self, prefix: &str) -> String {
+        format!("{prefix}.app.{}", SENTINEL.to_lowercase())
     }
 }

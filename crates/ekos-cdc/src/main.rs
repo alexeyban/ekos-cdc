@@ -118,6 +118,7 @@ fn load(path: &Path) -> Result<Config> {
 enum Source {
     Oracle,
     SqlServer,
+    Postgres,
 }
 
 fn source_of(c: &Config) -> Result<Source> {
@@ -129,8 +130,12 @@ fn source_of(c: &Config) -> Result<Source> {
         Ok(Source::Oracle)
     } else if class.ends_with("SqlServerConnector") {
         Ok(Source::SqlServer)
+    } else if class.ends_with("PostgresConnector") {
+        Ok(Source::Postgres)
     } else {
-        bail!("connector.class `{class}`: this build has the Oracle and SQL Server connectors")
+        bail!(
+            "connector.class `{class}`: this build has the Oracle, SQL Server and PostgreSQL connectors"
+        )
     }
 }
 
@@ -138,6 +143,7 @@ fn classify_for(s: Source) -> fn(&str) -> Option<KeyClass> {
     match s {
         Source::Oracle => cdc_connector_oracle::classify,
         Source::SqlServer => cdc_connector_sqlserver::classify,
+        Source::Postgres => cdc_connector_postgres::classify,
     }
 }
 
@@ -210,6 +216,12 @@ fn main() -> Result<()> {
                 Source::SqlServer => {
                     let cfg = cdc_connector_sqlserver::SqlServerConfig::from_config(&c)?;
                     preflight::from_sqlserver(block_on(cdc_connector_sqlserver::preflight::run(
+                        &cfg, &filters,
+                    ))?)
+                }
+                Source::Postgres => {
+                    let cfg = cdc_connector_postgres::PostgresConfig::from_config(&c)?;
+                    preflight::from_postgres(block_on(cdc_connector_postgres::preflight::run(
                         &cfg, &filters,
                     ))?)
                 }
@@ -621,6 +633,11 @@ fn run(config: &Path, allow_unsupported: bool) -> Result<()> {
             }),
             Source::SqlServer => tokio::spawn(async move {
                 cdc_connector_sqlserver::run(&cc, offset, history, tx, m2, s2).await
+            }),
+            // pgoutput sends decoded rows with their relation's columns: no schema history to keep.
+            Source::Postgres => tokio::spawn(async move {
+                drop(history);
+                cdc_connector_postgres::run(&cc, offset, tx, m2, s2).await
             }),
         };
         let s3 = stop.clone();

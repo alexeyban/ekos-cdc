@@ -1,7 +1,7 @@
 name: pk-update
 description: An update that changes the primary key.
 config: { snapshot.mode: no_data }
-databases: [oracle, sqlserver]
+databases: [oracle, sqlserver, postgres]
 tables: [PKU]
 setup:
   oracle:
@@ -10,6 +10,9 @@ setup:
   sqlserver:
     - CREATE TABLE APP.PKU (ID int PRIMARY KEY, V varchar(10))
     - INSERT INTO APP.PKU VALUES (1, 'one')
+  postgres:
+    - CREATE TABLE app.pku (id int PRIMARY KEY, v varchar(10))
+    - INSERT INTO app.pku VALUES (1, 'one')
 steps:
   - session: a
     sql: ["UPDATE pku SET id = 2 WHERE id = 1", COMMIT]

@@ -122,6 +122,7 @@ pub async fn run(
         {
             flush_sink(sink, &metrics).await?;
             offsets.store(o)?;
+            metrics.offset_stored(o);
             progress.line(o, &metrics)?;
             pending_offset = None;
             last_flush = Instant::now();
@@ -130,6 +131,7 @@ pub async fn run(
     flush_sink(sink, &metrics).await?;
     if let Some(o) = pending_offset {
         offsets.store(&o)?;
+        metrics.offset_stored(&o);
         progress.line(&o, &metrics)?;
     }
     Ok(())

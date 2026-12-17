@@ -34,6 +34,7 @@ enum ModeArg {
 enum DbArg {
     Oracle,
     Sqlserver,
+    Postgres,
 }
 
 #[derive(Subcommand)]
@@ -123,6 +124,7 @@ fn main() -> Result<()> {
             let kind = match database {
                 DbArg::Oracle => db::Kind::Oracle,
                 DbArg::Sqlserver => db::Kind::SqlServer,
+                DbArg::Postgres => db::Kind::Postgres,
             };
             let env = run::Env {
                 sut_bin,
@@ -200,6 +202,7 @@ fn main() -> Result<()> {
             let kind = match database {
                 DbArg::Oracle => db::Kind::Oracle,
                 DbArg::Sqlserver => db::Kind::SqlServer,
+                DbArg::Postgres => db::Kind::Postgres,
             };
             let env = run::Env {
                 sut_bin,

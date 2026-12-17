@@ -1,13 +1,15 @@
 name: transactions
 description: A 50-statement transaction, a rollback, a savepoint rollback, interleaved sessions.
 config: { snapshot.mode: no_data }
-databases: [oracle, sqlserver]
+databases: [oracle, sqlserver, postgres]
 tables: [TX]
 setup:
   oracle:
     - CREATE TABLE tx (id NUMBER(10) PRIMARY KEY, n NUMBER(10), note VARCHAR2(40))
   sqlserver:
     - CREATE TABLE APP.TX (ID int PRIMARY KEY, N int, NOTE varchar(40))
+  postgres:
+    - CREATE TABLE app.tx (id int PRIMARY KEY, n int, note varchar(40))
 steps:
   - session: a
     sql:
@@ -18,6 +20,10 @@ steps:
       sqlserver:
         - "DECLARE @i int = 1; WHILE @i <= 25 BEGIN INSERT INTO tx VALUES (@i, @i, 'fifty'); SET @i += 1; END"
         - "DECLARE @i int = 1; WHILE @i <= 25 BEGIN UPDATE tx SET n = n + 100 WHERE id = @i; SET @i += 1; END"
+        - COMMIT
+      postgres:
+        - "DO $$ BEGIN FOR i IN 1..25 LOOP INSERT INTO tx VALUES (i, i, 'fifty'); END LOOP; END $$"
+        - "DO $$ BEGIN FOR i IN 1..25 LOOP UPDATE tx SET n = n + 100 WHERE id = i; END LOOP; END $$"
         - COMMIT
   - session: a
     sql: ["INSERT INTO tx VALUES (100, 0, 'rolled back')", "INSERT INTO tx VALUES (101, 0, 'rolled back')", ROLLBACK]
@@ -37,6 +43,14 @@ steps:
         - INSERT INTO tx VALUES (201, 0, 'undone')
         - UPDATE tx SET note = 'undone too' WHERE id = 200
         - ROLLBACK TRANSACTION s1
+        - INSERT INTO tx VALUES (202, 0, 'after savepoint')
+        - COMMIT
+      postgres:
+        - INSERT INTO tx VALUES (200, 0, 'kept')
+        - SAVEPOINT s1
+        - INSERT INTO tx VALUES (201, 0, 'undone')
+        - UPDATE tx SET note = 'undone too' WHERE id = 200
+        - ROLLBACK TO SAVEPOINT s1
         - INSERT INTO tx VALUES (202, 0, 'after savepoint')
         - COMMIT
   - session: a

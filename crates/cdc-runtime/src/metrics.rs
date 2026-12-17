@@ -22,6 +22,23 @@ pub struct Metrics {
     pub buffer_memory_bytes: AtomicU64,
     pub mining_window_ms: AtomicU64,
     pub current_scn: AtomicU64,
+    /// The offset the pipeline stored last (EKOS RFC 0307 §4, finding 1): a PostgreSQL slot holds WAL
+    /// until the connector confirms a flush position, and only a stored offset may be confirmed.
+    pub stored_offset: std::sync::Mutex<Option<serde_json::Value>>,
+}
+
+impl Metrics {
+    /// Records the offset just stored.
+    pub fn offset_stored(&self, o: &serde_json::Value) {
+        if let Ok(mut g) = self.stored_offset.lock() {
+            *g = Some(o.clone());
+        }
+    }
+
+    /// The offset stored last, if any.
+    pub fn last_stored_offset(&self) -> Option<serde_json::Value> {
+        self.stored_offset.lock().ok().and_then(|g| g.clone())
+    }
 }
 
 impl Metrics {

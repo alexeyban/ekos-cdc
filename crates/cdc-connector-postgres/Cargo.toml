@@ -1,0 +1,28 @@
+[package]
+name = "cdc-connector-postgres"
+description = "ekos-cdc PostgreSQL connector on logical replication with pgoutput (EKOS RFC 0307)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+bytes = "1"
+cdc-core.workspace = true
+cdc-runtime.workspace = true
+cdc-state.workspace = true
+futures-util = "0.3"
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+# The logical replication protocol (RFC 0307 §2, decision G1): Supabase's fork of rust-postgres, pinned.
+# Upstream tokio-postgres has no START_REPLICATION / pgoutput support.
+tokio-postgres = { git = "https://github.com/supabase/rust-postgres", rev = "ce3e70c0599b017e879a13e9ec2d3aad3e7bcf5b", default-features = false, features = ["runtime"] }
+postgres-replication = { git = "https://github.com/supabase/rust-postgres", rev = "ce3e70c0599b017e879a13e9ec2d3aad3e7bcf5b", default-features = false }
+
+[dev-dependencies]
+proptest.workspace = true

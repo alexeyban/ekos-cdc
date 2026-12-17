@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub use crate::db::SENTINEL;
+
 use crate::db::{self, Db, Endpoints, Kind};
 
 /// Where things are and which database the run is for.
@@ -246,7 +246,7 @@ fn wait_for_sentinel(
             let recs = record::read_all(c, std::slice::from_ref(&topic))?;
             if recs
                 .iter()
-                .any(|r| r.value["payload"]["after"]["LABEL"] == json!(label))
+                .any(|r| sentinel_label(&r.value) == Some(label))
             {
                 return Ok(());
             }
@@ -261,12 +261,22 @@ fn wait_for_sentinel(
     }
 }
 
+/// A sentinel event's label: `LABEL` in Oracle and SQL Server, `label` in PostgreSQL (unquoted
+/// names fold to lower case there).
+fn sentinel_label(value: &serde_json::Value) -> Option<&str> {
+    let after = value["payload"]["after"].as_object()?;
+    after
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("label"))
+        .and_then(|(_, v)| v.as_str())
+}
+
 /// Data events of a recording (table topics, tombstones included, sentinel excluded).
 pub fn data_events(recs: &[Rec], prefix: &str) -> usize {
     recs.iter()
         .filter(|r| {
             r.topic.starts_with(&format!("{prefix}."))
-                && !r.topic.ends_with(&format!(".{SENTINEL}"))
+                && !crate::db::is_sentinel_topic(&r.topic)
         })
         .count()
 }
@@ -335,7 +345,7 @@ pub fn run(
                     // nothing about streaming, and with several databases the tool may still be
                     // snapshotting another one.
                     .any(|r| {
-                        r.value["payload"]["after"]["LABEL"] == json!("start")
+                        sentinel_label(&r.value) == Some("start")
                             && r.value["payload"]["op"] == json!("c")
                     }))
             };

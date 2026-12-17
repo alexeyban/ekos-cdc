@@ -1,6 +1,6 @@
 name: snapshot-1k
 description: A 1,000-row snapshot of two tables, then changes.
-databases: [oracle, sqlserver]
+databases: [oracle, sqlserver, postgres]
 tables: [S1, S2]
 setup:
   oracle:
@@ -13,6 +13,11 @@ setup:
     - CREATE TABLE APP.S2 (ID int PRIMARY KEY, V varchar(30))
     - "DECLARE @i int = 1; WHILE @i <= 1000 BEGIN INSERT INTO APP.S1 VALUES (@i, CONCAT('row ', @i)); SET @i += 1; END"
     - "DECLARE @i int = 1; WHILE @i <= 10 BEGIN INSERT INTO APP.S2 VALUES (@i, CONCAT('row ', @i)); SET @i += 1; END"
+  postgres:
+    - CREATE TABLE app.s1 (id int PRIMARY KEY, v varchar(30))
+    - CREATE TABLE app.s2 (id int PRIMARY KEY, v varchar(30))
+    - INSERT INTO app.s1 SELECT i, 'row ' || i FROM generate_series(1, 1000) i
+    - INSERT INTO app.s2 SELECT i, 'row ' || i FROM generate_series(1, 10) i
 steps:
   - session: a
     sql: ["UPDATE s1 SET v = 'changed' WHERE id = 500", "INSERT INTO s2 VALUES (11, 'new')", COMMIT]
