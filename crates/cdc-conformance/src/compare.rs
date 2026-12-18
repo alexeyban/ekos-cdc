@@ -268,10 +268,13 @@ pub fn normalise(
                 // SQL Server's source times are commit times at millisecond precision: whether two
                 // commits share a millisecond differs from run to run, so a recording can only say
                 // that a time is there (EKOS RFC 0305).
-                // MySQL's too: transaction commit times to the microsecond, `ts_ms` shared by two
-                // commits in one millisecond on one run and not on another (EKOS RFC 0306).
+                // MySQL's and PostgreSQL's too: commit times to the microsecond, `ts_ms` shared by
+                // two commits in one millisecond on one run and not on another (EKOS RFC 0306; CI's
+                // PostgreSQL golden runs failed on it three times). Live runs still compare them.
                 if mode == Mode::Golden
-                    && (src.get("connector") == Some(&json!("sqlserver")) || is_binlog(src))
+                    && (src.get("connector") == Some(&json!("sqlserver"))
+                        || src.get("connector") == Some(&json!("postgresql"))
+                        || is_binlog(src))
                 {
                     for f in ["ts_ms", "ts_us", "ts_ns"] {
                         if src.get(f).is_some_and(|v| !v.is_null()) {
