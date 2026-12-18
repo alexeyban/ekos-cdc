@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Iceberg sink: signs in to the REST catalog again when it refuses the token (HTTP 401/403), and retries. Polaris's
+  OAuth2 tokens expire after an hour, which stopped a long-running connector (found streaming Dolibarr, EKOS RFC
+  0325); the stop was safe — the offset is stored only after a commit — but needed a restart.
 - **MySQL and MariaDB connectors** (`io.debezium.connector.mysql.MySqlConnector`,
   `io.debezium.connector.mariadb.MariaDbConnector`, EKOS RFC 0306). ekos-cdc registers as a replica and reads
   the row-based binlog (`mysql` 28 / `mysql_common`, spike P3.1); MariaDB's own GTID events are read by the

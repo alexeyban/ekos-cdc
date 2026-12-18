@@ -148,8 +148,32 @@ struct TableState {
 
 /// The catalog and settings: shared by reference across awaits, so it holds no writer.
 struct Ctx {
-    catalog: Arc<dyn Catalog>,
+    /// Replaced when the catalog refuses the client's token (an OAuth2 token expires: Polaris's
+    /// after an hour, which stopped a long-running connector, EKOS RFC 0325).
+    catalog: std::sync::RwLock<Arc<dyn Catalog>>,
+    /// How to build the catalog again: its name and properties. `None` for one given whole.
+    rebuild: Option<(String, HashMap<String, String>)>,
     cfg: Settings,
+}
+
+/// Whether a catalog error is a refused credential (HTTP 401 / 403 from the REST catalog).
+fn is_auth_error(e: &dyn std::fmt::Display) -> bool {
+    let t = e.to_string();
+    t.contains("401 Unauthorized")
+        || t.contains("403 Forbidden")
+        || t.contains("NotAuthorizedException")
+        || t.contains("Failed to verify the token")
+}
+
+async fn build_catalog(name: &str, props: HashMap<String, String>) -> Result<Arc<dyn Catalog>> {
+    let catalog = RestCatalogBuilder::default()
+        .with_storage_factory(Arc::new(OpenDalStorageFactory::S3 {
+            customized_credential_load: None,
+        }))
+        .load(name, props)
+        .await
+        .context("connect to the Iceberg REST catalog")?;
+    Ok(Arc::new(catalog))
 }
 
 pub struct IcebergSink {
@@ -184,22 +208,19 @@ impl IcebergSink {
         }
         let props = catalog_props(c)?;
         let name = c.str_or("ekos.sink.iceberg.catalog.name", "lakehouse")?;
-        let catalog = RestCatalogBuilder::default()
-            .with_storage_factory(Arc::new(OpenDalStorageFactory::S3 {
-                customized_credential_load: None,
-            }))
-            .load(&name, props)
-            .await
-            .context("connect to the Iceberg REST catalog")?;
-        Ok(IcebergSink::with_catalog(
-            Arc::new(catalog),
-            Settings::from_config(c)?,
-        ))
+        let catalog = build_catalog(&name, props.clone()).await?;
+        let mut sink = IcebergSink::with_catalog(catalog, Settings::from_config(c)?);
+        sink.ctx.rebuild = Some((name, props));
+        Ok(sink)
     }
 
     pub fn with_catalog(catalog: Arc<dyn Catalog>, cfg: Settings) -> IcebergSink {
         IcebergSink {
-            ctx: Ctx { catalog, cfg },
+            ctx: Ctx {
+                catalog: std::sync::RwLock::new(catalog),
+                rebuild: None,
+                cfg,
+            },
             tables: HashMap::new(),
             clock: 0,
             buffered: 0,
@@ -222,7 +243,7 @@ impl IcebergSink {
             return Ok(());
         }
         let ident = self.ctx.cfg.ident(schema, table)?;
-        let t = match self.ctx.catalog.load_table(&ident).await {
+        let t = match self.ctx.cat().load_table(&ident).await {
             Ok(t) => t,
             Err(e) if e.kind() == ErrorKind::TableNotFound || not_found(&e) => {
                 if !self.ctx.cfg.create_tables {
@@ -256,12 +277,44 @@ impl IcebergSink {
 }
 
 impl Ctx {
+    fn cat(&self) -> Arc<dyn Catalog> {
+        self.catalog
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// A new catalog client, so a new token. Fails when the catalog was given whole.
+    async fn renew(&self) -> Result<()> {
+        let Some((name, props)) = &self.rebuild else {
+            bail!("the catalog refused the credential, and this sink cannot sign in again");
+        };
+        let fresh = build_catalog(name, props.clone()).await?;
+        *self
+            .catalog
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = fresh;
+        tracing::info!("signed in to the Iceberg REST catalog again");
+        Ok(())
+    }
+
+    /// `load_table`, signing in again once if the catalog refuses the token.
+    async fn load(&self, ident: &iceberg::TableIdent) -> Result<Table> {
+        match self.cat().load_table(ident).await {
+            Err(e) if is_auth_error(&e) => {
+                self.renew().await?;
+                Ok(self.cat().load_table(ident).await?)
+            }
+            r => Ok(r?),
+        }
+    }
+
     async fn create(&self, ident: &TableIdent, fields: &Fields) -> Result<Table> {
         let ns = ident.namespace();
-        if !self.catalog.namespace_exists(ns).await? {
-            match self.catalog.create_namespace(ns, HashMap::new()).await {
+        if !self.cat().namespace_exists(ns).await? {
+            match self.cat().create_namespace(ns, HashMap::new()).await {
                 Ok(_) => {}
-                Err(e) if self.catalog.namespace_exists(ns).await.unwrap_or(false) => {
+                Err(e) if self.cat().namespace_exists(ns).await.unwrap_or(false) => {
                     tracing::debug!(error = %e, "namespace created concurrently")
                 }
                 Err(e) => return Err(e.into()),
@@ -297,7 +350,7 @@ impl Ctx {
             .properties([("write.format.default".to_string(), "parquet".to_string())])
             .build();
         tracing::info!(table = %ident, "creating bronze table from the event schema");
-        Ok(self.catalog.create_table(ns, creation).await?)
+        Ok(self.cat().create_table(ns, creation).await?)
     }
 
     /// Add every field the table lacks as a nullable column (RFC 0303 §4).
@@ -333,7 +386,7 @@ impl Ctx {
                     .is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
                 if due {
                     if st.reread.is_some() {
-                        st.table = self.catalog.load_table(&st.ident).await?;
+                        st.table = self.load(&st.ident).await?;
                     } else {
                         tracing::info!(table = %st.ident, columns = ?names, "source columns bronze does not hold are left out");
                     }
@@ -352,7 +405,7 @@ impl Ctx {
             ));
         }
         let tx = action.apply(tx)?;
-        st.table = tx.commit(self.catalog.as_ref()).await?;
+        st.table = tx.commit(self.cat().as_ref()).await?;
         Ok(())
     }
 
@@ -420,7 +473,7 @@ impl Ctx {
                 .update_table_properties()
                 .set(PROPERTY.to_string(), progress.to_text())
                 .apply(tx)?;
-            match tx.commit(self.catalog.as_ref()).await {
+            match tx.commit(self.cat().as_ref()).await {
                 Ok(t) => {
                     st.table = t;
                     st.committed = progress.clone();
@@ -429,8 +482,12 @@ impl Ctx {
                 Err(e) if attempt < 5 => {
                     attempt += 1;
                     tracing::warn!(table = %st.ident, error = %e, attempt, "commit failed, reloading the table");
-                    tokio::time::sleep(Duration::from_millis(200 * attempt)).await;
-                    st.table = self.catalog.load_table(&st.ident).await?;
+                    if is_auth_error(&e) {
+                        self.renew().await?;
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(200 * attempt)).await;
+                    }
+                    st.table = self.load(&st.ident).await?;
                     let now = Progress::parse(st.table.metadata().properties().get(PROPERTY))?;
                     if now == *progress {
                         // The commit landed; its response was lost.
@@ -666,5 +723,19 @@ impl Sink for IcebergSink {
 
     fn name(&self) -> &'static str {
         "iceberg"
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::is_auth_error;
+
+    /// EKOS RFC 0325: Polaris's answer to an expired token is recognised; other failures are not.
+    #[test]
+    fn a_refused_token_is_recognised() {
+        assert!(is_auth_error(
+            &"Unexpected, context: { status: 401 Unauthorized, json: {\"error\":{\"message\":\"Failed to verify the token\"}} }"
+        ));
+        assert!(!is_auth_error(&"CommitFailedException: requirement failed"));
     }
 }
