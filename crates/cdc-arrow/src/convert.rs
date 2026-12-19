@@ -454,8 +454,32 @@ fn list_json(items: &[Value]) -> Json {
     )
 }
 
+fn vector(text: &str, item: &PrimitiveType) -> Result<Cell> {
+    let inside = text
+        .trim()
+        .strip_prefix('[')
+        .and_then(|t| t.strip_suffix(']'))
+        .ok_or_else(|| anyhow!("not a vector"))?;
+    if inside.trim().is_empty() {
+        return Ok(Cell::List(vec![]));
+    }
+    let items = inside.split(',').map(|n| {
+        let n = n.trim();
+        Ok(if matches!(item, PrimitiveType::Float) {
+            Cell::F32(n.parse().map_err(|_| anyhow!("not a vector"))?)
+        } else {
+            Cell::F64(n.parse().map_err(|_| anyhow!("not a vector"))?)
+        })
+    });
+    Ok(Cell::List(items.collect::<Result<_>>()?))
+}
+
 /// A list value into a list column of `item` elements.
 pub fn convert_list(v: &Value, item: &PrimitiveType) -> Result<Cell> {
+    // pgvector's `vector`, which arrives as the text `[1,0.5]`, in a list of floats.
+    if let (Value::Text(t), PrimitiveType::Float | PrimitiveType::Double) = (v, item) {
+        return vector(t, item);
+    }
     match v {
         Value::Null => Ok(Cell::Null),
         Value::List(items) => Ok(Cell::List(
@@ -611,6 +635,21 @@ mod tests {
             f["parameters"] = p;
         }
         SrcType::of(&f)
+    }
+
+    #[test]
+    fn a_vectors_text_is_a_list_of_floats() {
+        let v = |t: &str, to| convert_list(&Value::Text(t.into()), to);
+        let got = v("[1,-0.5, 2e-3]", &PrimitiveType::Float).unwrap();
+        assert_eq!(
+            got,
+            Cell::List(vec![Cell::F32(1.0), Cell::F32(-0.5), Cell::F32(0.002)])
+        );
+        assert_eq!(v("[]", &PrimitiveType::Double).unwrap(), Cell::List(vec![]));
+        assert!(v("{1,2}", &PrimitiveType::Float).is_err());
+        assert!(v("[1,x]", &PrimitiveType::Float).is_err());
+        // Only floats: a text for a list of texts is still a mistake.
+        assert!(v("[1]", &PrimitiveType::String).is_err());
     }
 
     #[test]

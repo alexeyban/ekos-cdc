@@ -13,6 +13,7 @@
   `conformance/scripts/read-live.sh`.
 - `cdc-arrow` (source rows as Arrow in an Iceberg table's types) split from the Iceberg sink, and librdkafka made a
   feature of `cdc-sinks`, so a program that only reads tables builds without it.
+- A pgvector column lands in a list of floats (it arrives as text).
 - SQL Server: when the snapshot's table locks deadlock with the capture job (error 1205) they are taken again, up to
   ten times; nothing has been read or sent by then. The connector used to stop.
 - Iceberg sink: signs in to the REST catalog again when it refuses the token (HTTP 401/403), and retries. Polaris's
