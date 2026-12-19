@@ -674,9 +674,10 @@ fn run(config: &Path, allow_unsupported: bool) -> Result<()> {
                 }
             });
         }
-        // `max.queue.size` counts records, like Debezium's; a message carries one transaction (or up
-        // to 1,024 records of a large one), so the channel holds a 64th as many messages.
-        let (tx, rx) = tokio::sync::mpsc::channel((queue / 64).max(8));
+        // `max.queue.size` counts records, like Debezium's; a message carries one transaction, or
+        // `MESSAGE_RECORDS` records of a large one or of a snapshot.
+        let (tx, rx) =
+            tokio::sync::mpsc::channel((queue / cdc_runtime::pipeline::MESSAGE_RECORDS).max(8));
         let (cc, m2, s2) = (c.clone(), metrics.clone(), stop.clone());
         // Oracle's driver is synchronous (a blocking thread); tiberius is async (a task).
         let connector = match source_of(&c)? {

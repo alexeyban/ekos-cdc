@@ -8,7 +8,7 @@ pub mod txbuffer;
 #[cfg(test)]
 mod tests {
     use super::metrics::Metrics;
-    use super::pipeline::{PipelineConfig, SourceMsg, run};
+    use super::pipeline::{self, PipelineConfig, SourceMsg, run};
     use cdc_core::envelope::OutRecord;
     use cdc_sinks::Sink;
     use cdc_state::{MemoryOffsetStore, OffsetStore};
@@ -82,5 +82,47 @@ mod tests {
             .unwrap();
         assert_eq!(*got.lock().unwrap(), vec!["a", "b", "c"]);
         assert_eq!(store.load().unwrap(), Some(json!({"scn": "3"})));
+    }
+
+    /// Remembers the largest batch it was given.
+    struct Largest(usize, usize);
+
+    #[async_trait::async_trait]
+    impl Sink for Largest {
+        async fn write(&mut self, batch: &[OutRecord]) -> anyhow::Result<()> {
+            self.0 = self.0.max(batch.len());
+            self.1 += batch.len();
+            Ok(())
+        }
+        fn name(&self) -> &'static str {
+            "largest"
+        }
+    }
+
+    /// It counted messages: a snapshot's, of many records each, made batches of millions.
+    #[tokio::test]
+    async fn a_batch_is_full_by_its_records() {
+        let (tx, rx) = tokio::sync::mpsc::channel(200);
+        for _ in 0..100 {
+            let records = (0..pipeline::MESSAGE_RECORDS).map(|_| rec("a")).collect();
+            tx.send(SourceMsg::Records {
+                records,
+                offset: None,
+            })
+            .await
+            .unwrap();
+        }
+        tx.send(SourceMsg::Done).await.unwrap();
+        let cfg = PipelineConfig {
+            max_batch_size: 500,
+            ..Default::default()
+        };
+        let mut sink = Largest(0, 0);
+        let mut store = MemoryOffsetStore::default();
+        run(rx, &mut sink, &mut store, cfg, Arc::new(Metrics::default()))
+            .await
+            .unwrap();
+        assert_eq!(sink.1, 6400);
+        assert!(sink.0 < 500 + pipeline::MESSAGE_RECORDS, "{}", sink.0);
     }
 }

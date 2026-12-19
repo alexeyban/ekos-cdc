@@ -10,6 +10,7 @@ pub mod history;
 pub mod json;
 pub mod offset;
 pub mod preflight;
+pub mod read;
 pub mod schema_change;
 pub mod types;
 

@@ -9,7 +9,7 @@
 use crate::history::Compiled;
 use crate::miner;
 use crate::stream::{Position, State};
-use crate::types::{self, Kind};
+use crate::types;
 use anyhow::{Context, Result};
 use cdc_core::envelope::{Change, Op, OutRecord, TableId};
 use cdc_runtime::pipeline::SourceMsg;
@@ -83,7 +83,7 @@ impl Emitter<'_> {
                 &p.change,
                 cdc_core::envelope::now(),
             ));
-            if self.out.len() >= 1024 {
+            if self.out.len() >= crate::stream::CHUNK {
                 let records = std::mem::take(&mut self.out);
                 self.st.send(SourceMsg::Records {
                     records,
@@ -216,25 +216,9 @@ pub fn run_at(st: &mut State, with_data: bool, reuse: Option<(u64, u64)>) -> Res
                 .with_context(|| format!("snapshot of {}", def.def.id))?;
             for row in rows {
                 let row = row?;
-                let mut after = Vec::with_capacity(def.cols.len());
-                for (i, (k, _)) in def.cols.iter().enumerate() {
-                    let v = match k {
-                        Kind::Blob => match row.get::<_, Option<Vec<u8>>>(i)? {
-                            Some(b) => types::from_text(
-                                Kind::Raw,
-                                &b.iter().map(|x| format!("{x:02x}")).collect::<String>(),
-                                &em.st.cfg.modes,
-                            )?,
-                            None => Json::Null,
-                        },
-                        _ => match row.get::<_, Option<String>>(i)? {
-                            Some(s) => types::from_text(*k, &s, &em.st.cfg.modes)
-                                .with_context(|| format!("{}: value `{s}`", def.def.id))?,
-                            None => Json::Null,
-                        },
-                    };
-                    after.push(v);
-                }
+                let after =
+                    crate::read::decode(&row, def.cols.iter().map(|c| c.0), &em.st.cfg.modes)
+                        .with_context(|| format!("{}", def.def.id))?;
                 let mut src =
                     em.st
                         .source_base(&def.def.id.schema, &def.def.id.table, start_ms, "true");

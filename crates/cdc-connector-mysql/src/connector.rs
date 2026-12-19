@@ -12,9 +12,9 @@ use cdc_core::filters::Filters;
 use cdc_runtime::metrics::Metrics;
 use cdc_runtime::pipeline::SourceMsg;
 use ekos_ddl_replay::{ChangeKind, ServerDefaults, TableDef, TableId as ModelId};
+use mysql::BinlogRequest;
 use mysql::binlog::events::{EventData, RowsEventData, TableMapEvent};
 use mysql::prelude::Queryable;
-use mysql::{BinlogRequest, Value as MyValue};
 use regex::Regex;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc::Sender;
 
-/// Records per message inside a large transaction (the pipeline's unit of flow control).
-const CHUNK: usize = 1024;
+/// Records per message of a snapshot or a large transaction.
+const CHUNK: usize = cdc_runtime::pipeline::MESSAGE_RECORDS;
 
 /// One statement of the snapshot's structure: its text, database, table and `tableChanges` entries.
 type Statement = (String, Option<String>, Option<String>, Vec<Json>);
@@ -196,7 +196,7 @@ fn variable(c: &mut mysql::Conn, name: &str) -> Result<Option<String>> {
 }
 
 /// The server's defaults for the table model.
-fn server_defaults(c: &mut mysql::Conn, flavor: Flavor) -> Result<ServerDefaults> {
+pub(crate) fn server_defaults(c: &mut mysql::Conn, flavor: Flavor) -> Result<ServerDefaults> {
     let mut d = match flavor {
         Flavor::MySql => ServerDefaults::mysql8(),
         Flavor::MariaDb => ServerDefaults::mariadb11(),
@@ -213,7 +213,7 @@ fn server_defaults(c: &mut mysql::Conn, flavor: Flavor) -> Result<ServerDefaults
     Ok(d)
 }
 
-fn quote(name: &str) -> String {
+pub(crate) fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
@@ -578,15 +578,8 @@ impl Connector {
                 let mut rows = c.query_iter(q)?;
                 let mut first_of_table = true;
                 for row in rows.by_ref() {
-                    let vals: Vec<MyValue> = row?.unwrap();
-                    let mut after = Vec::with_capacity(comp.cols.len());
-                    for (j, (k, ci)) in comp.cols.iter().enumerate() {
-                        let col = &comp.table.columns[*ci];
-                        after.push(
-                            types::from_cell(col, *k, &self.cfg.modes, &vals[j])
-                                .with_context(|| format!("{db}.{t}.{}", col.name))?,
-                        );
-                    }
+                    let after = crate::read::decode(row?, &comp.table, &comp.cols, &self.cfg.modes)
+                        .with_context(|| format!("{db}.{t}"))?;
                     if let Some(p) = pending.take() {
                         let marker = if first {
                             "first"

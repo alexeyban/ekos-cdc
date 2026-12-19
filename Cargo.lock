@@ -784,6 +784,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cdc-read"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cdc-connector-mysql",
+ "cdc-connector-oracle",
+ "cdc-connector-postgres",
+ "cdc-connector-sqlserver",
+ "cdc-core",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "cdc-runtime"
 version = "0.1.0"
 dependencies = [

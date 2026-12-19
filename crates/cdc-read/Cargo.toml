@@ -1,0 +1,19 @@
+[package]
+name = "cdc-read"
+description = "Reads one source table with any ekos-cdc connector's decoding (EKOS RFC 0308)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cdc-core.workspace = true
+cdc-connector-oracle.workspace = true
+cdc-connector-sqlserver.workspace = true
+cdc-connector-postgres.workspace = true
+cdc-connector-mysql.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

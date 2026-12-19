@@ -165,7 +165,7 @@ pub struct State {
     pub(crate) signal_table: Option<(String, String)>,
 }
 
-const CHUNK: usize = 1024;
+pub(crate) const CHUNK: usize = cdc_runtime::pipeline::MESSAGE_RECORDS;
 
 /// `signal.data.collection` (`DB.SCHEMA.TABLE`, as Debezium names it) → (schema, table).
 fn signal_table_of(name: &Option<String>) -> Option<(String, String)> {

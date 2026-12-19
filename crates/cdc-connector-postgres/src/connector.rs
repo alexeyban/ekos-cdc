@@ -32,8 +32,8 @@ use tokio::sync::mpsc::Sender;
 use tokio_postgres::SimpleQueryMessage;
 use tokio_postgres::types::PgLsn;
 
-/// Records per message inside one large transaction.
-const CHUNK: usize = 1024;
+/// Records per message of a snapshot or a large transaction.
+const CHUNK: usize = cdc_runtime::pipeline::MESSAGE_RECORDS;
 /// Microseconds from 1970-01-01 to PostgreSQL's epoch, 2000-01-01.
 const PG_EPOCH_US: i64 = 946_684_800_000_000;
 
@@ -474,35 +474,17 @@ impl Connector {
         let mut batch = Vec::new();
         let mut first_overall = true;
         for id in captured {
-            let select = {
-                let c = &self.compiled[id];
-                let cols = c
-                    .cols
-                    .iter()
-                    .map(|c| quote(&c.name))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!(
-                    "SELECT {cols} FROM {}.{}",
-                    quote(&id.schema),
-                    quote(&id.table)
-                )
-            };
-            let msgs = self
-                .client
-                .simple_query(&select)
-                .await
-                .with_context(|| select.clone())?;
+            let cols = self.compiled[id].cols.clone();
+            let mut rows =
+                crate::read::stream(&self.client, &crate::read::select(id, &cols)).await?;
             let mut first_in_table = true;
-            for m in msgs {
-                let SimpleQueryMessage::Row(r) = m else {
+            while let Some(m) = rows.next().await {
+                let m = m.with_context(|| format!("snapshot of {id}"))?;
+                let Some(values) = crate::read::decode(&m, &cols, &self.cfg.modes)
+                    .with_context(|| format!("snapshot of {id}"))?
+                else {
                     continue;
                 };
-                let c = &self.compiled[id];
-                let mut values = Vec::with_capacity(c.cols.len());
-                for (i, col) in c.cols.iter().enumerate() {
-                    values.push(col.value(r.get(i), &self.cfg.modes)?);
-                }
                 // Each row is emitted once the next is known, so the last row of a table and of the
                 // snapshot get their markers.
                 if let Some((pid, pvals, pfirst)) = pending.take() {
@@ -513,13 +495,14 @@ impl Connector {
                 pending = Some((id.clone(), values, first_in_table));
                 first_in_table = false;
                 self.metrics.rows_scanned.fetch_add(1, Ordering::Relaxed);
-            }
-            if batch.len() >= CHUNK {
-                self.send(SourceMsg::Records {
-                    records: std::mem::take(&mut batch),
-                    offset: None,
-                })
-                .await?;
+                // Inside the table: a large one must not wait in memory for its end.
+                if batch.len() >= CHUNK {
+                    self.send(SourceMsg::Records {
+                        records: std::mem::take(&mut batch),
+                        offset: None,
+                    })
+                    .await?;
+                }
             }
         }
         if let Some((pid, pvals, pfirst)) = pending.take() {

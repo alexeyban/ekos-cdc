@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Memory is bounded while a large table or transaction is read.** Three causes, the last two in every connector:
+  PostgreSQL's and SQL Server's snapshots held a whole table's rows before sending any; a batch to the sink was
+  full at `max.batch.size` messages, each of up to 1,024 records; and the queue held sixteen times
+  `max.queue.size`. A 1,500,000-row snapshot written to a file, peak memory of the process: PostgreSQL 11.7 GB →
+  102 MB, SQL Server 2.0 GB → 79 MB, the same events in the same order and somewhat faster (one run each).
+- **`cdc-read`**: one source table's rows with a projection and a predicate, streamed in chunks and decoded as the
+  connector's snapshot decodes them, for all five databases (EKOS RFC 0308 §6, the lakehouse's scheduled loads).
+  PostgreSQL, MySQL, MariaDB and Oracle are read in a read-only transaction. Live test:
+  `conformance/scripts/read-live.sh`.
+- SQL Server: when the snapshot's table locks deadlock with the capture job (error 1205) they are taken again, up to
+  ten times; nothing has been read or sent by then. The connector used to stop.
 - Iceberg sink: signs in to the REST catalog again when it refuses the token (HTTP 401/403), and retries. Polaris's
   OAuth2 tokens expire after an hour, which stopped a long-running connector (found streaming Dolibarr, EKOS RFC
   0325); the stop was safe — the offset is stored only after a commit — but needed a restart.

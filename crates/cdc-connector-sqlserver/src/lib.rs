@@ -11,6 +11,7 @@ pub mod connector;
 pub mod lsn;
 pub mod offset;
 pub mod preflight;
+pub mod read;
 pub mod schema_change;
 pub mod table;
 pub mod types;

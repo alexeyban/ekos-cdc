@@ -70,6 +70,14 @@ impl Endpoint {
     }
 }
 
+/// Whether the server ended the statement as a deadlock's victim (error 1205): its transaction is rolled
+/// back, and the same work may be tried again.
+pub fn is_deadlock(e: &anyhow::Error) -> bool {
+    e.chain()
+        .filter_map(|c| c.downcast_ref::<tiberius::error::Error>())
+        .any(|e| e.code() == Some(1205))
+}
+
 /// All rows of the first result.
 pub async fn rows(c: &mut Conn, sql: &str, params: &[&dyn ToSql]) -> Result<Vec<Row>> {
     c.query(sql, params)

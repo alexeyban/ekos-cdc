@@ -7,6 +7,7 @@ pub mod config;
 pub mod envelope;
 pub mod filters;
 pub mod logical;
+pub mod read;
 pub mod schema;
 
 /// The Debezium release whose output ekos-cdc matches (RFC 0300). `source.version` reports it.

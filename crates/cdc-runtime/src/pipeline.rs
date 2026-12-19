@@ -11,6 +11,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::Receiver;
 
+/// Records a connector puts in one message when there are more to come (a snapshot, a large transaction).
+/// The channel holds `max.queue.size / MESSAGE_RECORDS` messages, so that setting bounds the records in
+/// memory. At 1,024 a message it was sixteen times what it said.
+pub const MESSAGE_RECORDS: usize = 64;
+
 /// What a connector sends: records followed by the offset that is safe once they are delivered.
 #[derive(Debug)]
 pub enum SourceMsg {
@@ -59,19 +64,16 @@ pub async fn run(
     while !done {
         // Wait for the first message, then take whatever else is ready, up to the batch size.
         let first = tokio::time::timeout(cfg.poll_interval, rx.recv()).await;
-        let mut msgs = Vec::new();
-        match first {
-            Ok(Some(m)) => msgs.push(m),
-            Ok(None) => done = true,
-            Err(_) => {}
-        }
-        while batch.len() + msgs.len() < cfg.max_batch_size {
-            match rx.try_recv() {
-                Ok(m) => msgs.push(m),
-                Err(_) => break,
+        let mut next = match first {
+            Ok(Some(m)) => Some(m),
+            Ok(None) => {
+                done = true;
+                None
             }
-        }
-        for m in msgs {
+            Err(_) => None,
+        };
+        // The batch is full by its records: a message may carry many.
+        while let Some(m) = next.take() {
             match m {
                 SourceMsg::Records { records, offset } => {
                     batch.extend(records);
@@ -81,6 +83,9 @@ pub async fn run(
                 }
                 SourceMsg::Offset(o) => pending_offset = Some(o),
                 SourceMsg::Done => done = true,
+            }
+            if batch.len() < cfg.max_batch_size {
+                next = rx.try_recv().ok();
             }
         }
         metrics

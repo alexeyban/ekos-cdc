@@ -76,7 +76,7 @@ All under `ekos.`, so they never collide with Debezium's.
 | `ekos.sink.kafka.*` | — | Passed to librdkafka without the prefix: `ekos.sink.kafka.bootstrap.servers`, `ekos.sink.kafka.security.protocol`, … The producer is idempotent with `acks=all` |
 | `ekos.sink.http.url`, `ekos.sink.http.timeout.ms`, `ekos.sink.http.retries` | —, 60000, 5 | One POST per event, body = the value, header `X-Topic` |
 | `ekos.progress.file` | — | One JSON line per stored offset: the offset, events per topic since the last line, lag. Counts only, never a row value (EKOS RFC 0303 §6) |
-| `ekos.offset.mid.transaction` | `true` (`false` with `iceberg`) | Store an offset between the 1,024-event chunks of a large transaction |
+| `ekos.offset.mid.transaction` | `true` (`false` with `iceberg`) | Store an offset between the 64-event chunks of a large transaction |
 | `ekos.buffer.memory.limit` | 256 MiB | Transaction buffer in memory; above it the largest transaction spills |
 | `ekos.buffer.spill.dir` | `$TMPDIR/ekos-cdc-spill` | |
 | `ekos.buffer.spill.limit` | 64 GiB | Above it the connector stops, naming the transaction |

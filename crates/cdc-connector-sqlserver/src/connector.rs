@@ -13,6 +13,7 @@ use cdc_core::envelope::{Change, EnvelopeBuilder, Op, OutRecord, TableId};
 use cdc_core::filters::Filters;
 use cdc_runtime::metrics::Metrics;
 use cdc_runtime::pipeline::SourceMsg;
+use futures_util::StreamExt;
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -20,8 +21,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tiberius::ColumnData;
 use tokio::sync::mpsc::Sender;
 
-/// Records per message inside one large transaction.
-const CHUNK: usize = 1024;
+/// Records per message of a snapshot or a large transaction.
+const CHUNK: usize = cdc_runtime::pipeline::MESSAGE_RECORDS;
 
 struct DbState {
     name: String,
@@ -281,24 +282,36 @@ impl Connector {
             waited += 1;
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        conn::exec(&mut sc, &begin).await?;
-        if matches!(iso, Isolation::RepeatableRead | Isolation::Exclusive) {
-            for id in &order {
-                conn::exec(
-                    &mut sc,
-                    &format!(
+        let locks: Vec<String> = match iso {
+            Isolation::RepeatableRead | Isolation::Exclusive => order
+                .iter()
+                .map(|id| {
+                    format!(
                         "SELECT TOP(0) * FROM {d}.{}.{} WITH (TABLOCKX)",
                         quote(&id.schema),
                         quote(&id.table)
-                    ),
-                )
-                .await
-                .with_context(|| format!("lock {id} for the snapshot"))?;
+                    )
+                })
+                .collect(),
+            _ => vec![],
+        };
+        let mut attempt = 1;
+        let max = loop {
+            match open_snapshot(&mut sc, db, &begin, &locks).await {
+                Ok(max) => break max,
+                // The capture job wants the same locks in the other order. The server has rolled this
+                // transaction back and nothing was read or sent yet, so it starts again.
+                Err(e) if conn::is_deadlock(&e) && attempt < 10 => {
+                    tracing::warn!(
+                        attempt,
+                        "the snapshot's locks deadlocked; taking them again"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(200 * attempt)).await;
+                    attempt += 1;
+                }
+                Err(e) => return Err(e),
             }
-        }
-        let max = max_lsn(&mut sc, db)
-            .await?
-            .context("no maximum LSN inside the snapshot transaction")?;
+        };
         if iso == Isolation::RepeatableRead {
             conn::exec(&mut sc, "ROLLBACK TRANSACTION dbz_schema_snapshot").await?;
         }
@@ -392,16 +405,18 @@ impl Connector {
                 );
                 let ts = cdc_core::envelope::now();
                 let ts = (ts.0, ts.1, ts.1 * 1000);
-                let rows = conn::rows(&mut sc, &sql, &[])
+                let mut rows = crate::read::stream(&mut sc, &sql)
                     .await
                     .with_context(|| format!("snapshot of {id}"))?;
                 let mut first_in_table = true;
-                for row in rows {
-                    let cells = conn::cells(row);
-                    let mut after = Vec::with_capacity(compiled.cols.len());
-                    for ((k, _), cell) in compiled.cols.iter().zip(&cells) {
-                        after.push(types::value(*k, cell, &self.cfg.modes)?);
-                    }
+                while let Some(row) = rows.next().await {
+                    let row = row.with_context(|| format!("snapshot of {id}"))?;
+                    let after = crate::read::decode(
+                        row,
+                        compiled.cols.iter().map(|c| c.0),
+                        &self.cfg.modes,
+                    )
+                    .with_context(|| format!("snapshot of {id}"))?;
                     let change = Change {
                         table: id.clone(),
                         op: Op::Read,
@@ -1111,6 +1126,19 @@ pub fn mask_bit(mask: &[u8], idx: usize) -> bool {
         return true;
     };
     mask[byte] & (1 << (idx % 8)) != 0
+}
+
+/// Opens the snapshot transaction, locks its tables and reads the position it stands for.
+async fn open_snapshot(c: &mut Conn, db: &str, begin: &str, locks: &[String]) -> Result<Lsn> {
+    conn::exec(c, begin).await?;
+    for l in locks {
+        conn::exec(c, l)
+            .await
+            .with_context(|| format!("lock for the snapshot: {l}"))?;
+    }
+    max_lsn(c, db)
+        .await?
+        .context("no maximum LSN inside the snapshot transaction")
 }
 
 async fn max_lsn(c: &mut Conn, db: &str) -> Result<Option<Lsn>> {

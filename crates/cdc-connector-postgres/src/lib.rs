@@ -10,6 +10,7 @@ pub mod lsn;
 pub mod message;
 pub mod offset;
 pub mod preflight;
+pub mod read;
 pub mod types;
 
 use anyhow::{Result, bail};

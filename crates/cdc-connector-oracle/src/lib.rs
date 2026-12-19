@@ -10,6 +10,7 @@ pub mod incremental;
 pub mod keys;
 pub mod miner;
 pub mod rawval;
+pub mod read;
 pub mod redo;
 pub mod schema_change;
 pub mod snapshot;

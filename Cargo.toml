@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cdc-core", "crates/cdc-state", "crates/cdc-sinks", "crates/cdc-sink-iceberg", "crates/cdc-runtime", "crates/cdc-connector-oracle", "crates/cdc-connector-sqlserver", "crates/cdc-connector-postgres", "crates/cdc-connector-mysql", "crates/ekos-cdc", "crates/cdc-conformance"]
+members = ["crates/cdc-core", "crates/cdc-state", "crates/cdc-sinks", "crates/cdc-sink-iceberg", "crates/cdc-read", "crates/cdc-runtime", "crates/cdc-connector-oracle", "crates/cdc-connector-sqlserver", "crates/cdc-connector-postgres", "crates/cdc-connector-mysql", "crates/ekos-cdc", "crates/cdc-conformance"]
 exclude = ["spikes/oracle-logminer"]
 
 [workspace.package]
