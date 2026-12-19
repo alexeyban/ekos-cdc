@@ -56,9 +56,8 @@ pub async fn read(cfg: &PostgresConfig, req: &ReadRequest, sink: &mut dyn RowSin
         .batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
     let id = TableId::new(&cfg.endpoint.dbname, &req.schema, &req.table);
-    let table = catalog::read_tables(&client, &cfg.endpoint.dbname)
+    let table = catalog::read_table(&client, &cfg.endpoint.dbname, &id)
         .await?
-        .remove(&id)
         .ok_or_else(|| req.missing())?;
     let names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
     let cols: Vec<PgColumn> = req

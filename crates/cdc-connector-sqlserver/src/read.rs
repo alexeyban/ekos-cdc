@@ -39,10 +39,8 @@ pub async fn read(cfg: &SqlServerConfig, req: &ReadRequest, sink: &mut dyn RowSi
     let db = cfg.databases.first().context("database.names")?;
     let mut c = cfg.endpoint.connect(Some(db)).await?;
     let id = TableId::new(db, &req.schema, &req.table);
-    let table = catalog::read_tables(&mut c, db)
+    let table = catalog::read_table(&mut c, &id)
         .await?
-        .into_iter()
-        .find(|t| t.id == id)
         .ok_or_else(|| req.missing())?;
     let names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
     let picked = req.pick(&names)?;

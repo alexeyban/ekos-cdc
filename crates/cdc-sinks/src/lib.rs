@@ -90,10 +90,12 @@ impl Sink for FileSink {
     }
 }
 
+#[cfg(feature = "kafka")]
 pub struct KafkaSink {
     producer: rdkafka::producer::FutureProducer,
 }
 
+#[cfg(feature = "kafka")]
 impl KafkaSink {
     /// `ekos.sink.kafka.*` keys are passed to librdkafka with the prefix removed
     /// (`ekos.sink.kafka.bootstrap.servers`, `ekos.sink.kafka.security.protocol`, …).
@@ -119,6 +121,7 @@ impl KafkaSink {
     }
 }
 
+#[cfg(feature = "kafka")]
 #[async_trait]
 impl Sink for KafkaSink {
     async fn write(&mut self, batch: &[OutRecord]) -> Result<()> {
@@ -251,6 +254,7 @@ pub fn from_config(c: &Config) -> Result<Box<dyn Sink>> {
     Ok(match c.str_or("ekos.sink.type", "stdout")?.as_str() {
         "stdout" => Box::new(StdoutSink),
         "file" => Box::new(FileSink::open(&c.require("ekos.sink.file.path")?)?),
+        #[cfg(feature = "kafka")]
         "kafka" => Box::new(KafkaSink::from_config(c)?),
         "http" => Box::new(HttpSink::from_config(c)?),
         other => bail!("unknown ekos.sink.type `{other}` (stdout, file, kafka, http)"),

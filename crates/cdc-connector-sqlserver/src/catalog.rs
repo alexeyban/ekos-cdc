@@ -70,6 +70,24 @@ pub fn is_system(schema: &str, table: &str) -> bool {
 
 /// Every user table of the database with its columns and primary key.
 pub async fn read_tables(c: &mut Conn, database: &str) -> Result<Vec<SqlTable>> {
+    read(c, database, None).await
+}
+
+/// One table, without reading the whole catalog.
+pub async fn read_table(c: &mut Conn, id: &TableId) -> Result<Option<SqlTable>> {
+    let found = read(c, &id.db, Some(id)).await?;
+    Ok(found.into_iter().find(|t| t.id == *id))
+}
+
+async fn read(c: &mut Conn, database: &str, only: Option<&TableId>) -> Result<Vec<SqlTable>> {
+    let lit = |s: &str| format!("N'{}'", s.replace('\'', "''"));
+    let only = only.map_or(String::new(), |t| {
+        format!(
+            " AND s.name = {} AND t.name = {}",
+            lit(&t.schema),
+            lit(&t.table)
+        )
+    });
     let d = db(database);
     let cols = conn::rows(
         c,
@@ -83,7 +101,7 @@ pub async fn read_tables(c: &mut Conn, database: &str) -> Result<Vec<SqlTable>> 
              LEFT JOIN {d}.sys.types ty ON ty.user_type_id = col.system_type_id AND col.system_type_id <> 240 \
              LEFT JOIN {d}.sys.types ut ON ut.user_type_id = col.user_type_id \
              LEFT JOIN {d}.sys.default_constraints dc ON dc.parent_object_id = col.object_id AND dc.parent_column_id = col.column_id \
-             WHERE t.is_ms_shipped = 0 \
+             WHERE t.is_ms_shipped = 0{only} \
              ORDER BY s.name, t.name, col.column_id"
         ),
         &[],
@@ -135,7 +153,7 @@ pub async fn read_tables(c: &mut Conn, database: &str) -> Result<Vec<SqlTable>> 
              JOIN {d}.sys.schemas s ON s.schema_id = t.schema_id \
              JOIN {d}.sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
              JOIN {d}.sys.columns col ON col.object_id = ic.object_id AND col.column_id = ic.column_id \
-             WHERE i.is_primary_key = 1 \
+             WHERE i.is_primary_key = 1{only} \
              ORDER BY s.name, t.name, ic.key_ordinal"
         ),
         &[],

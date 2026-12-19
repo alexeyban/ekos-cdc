@@ -10,6 +10,7 @@ repository.workspace = true
 anyhow.workspace = true
 async-trait = "0.1"
 base64.workspace = true
+cdc-arrow.workspace = true
 cdc-core.workspace = true
 cdc-sinks.workspace = true
 chrono.workspace = true

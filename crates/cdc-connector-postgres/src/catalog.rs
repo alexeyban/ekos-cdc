@@ -41,6 +41,27 @@ pub async fn read_tables(
     c: &tokio_postgres::Client,
     db: &str,
 ) -> Result<BTreeMap<TableId, PgTable>> {
+    read(c, db, None).await
+}
+
+/// One table, without reading the whole catalog.
+pub async fn read_table(
+    c: &tokio_postgres::Client,
+    db: &str,
+    id: &TableId,
+) -> Result<Option<PgTable>> {
+    Ok(read(c, db, Some(id)).await?.remove(id))
+}
+
+async fn read(
+    c: &tokio_postgres::Client,
+    db: &str,
+    only: Option<&TableId>,
+) -> Result<BTreeMap<TableId, PgTable>> {
+    let (schema, table) = (
+        only.map(|t| t.schema.as_str()),
+        only.map(|t| t.table.as_str()),
+    );
     let rows = c
         .query(
             "SELECT c.oid::int8, n.nspname::text, c.relname::text, c.relreplident::text, a.attname::text, \
@@ -58,8 +79,9 @@ pub async fn read_tables(
              WHERE c.relkind IN ('r', 'p') \
                AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
                AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%' \
+               AND ($1::text IS NULL OR n.nspname = $1) AND ($2::text IS NULL OR c.relname = $2) \
              ORDER BY n.nspname, c.relname, a.attnum",
-            &[],
+            &[&schema, &table],
         )
         .await?;
     let mut out: BTreeMap<TableId, PgTable> = BTreeMap::new();
@@ -92,8 +114,9 @@ pub async fn read_tables(
              JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true \
              JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum \
              WHERE i.indisprimary \
+               AND ($1::text IS NULL OR n.nspname = $1) AND ($2::text IS NULL OR c.relname = $2) \
              ORDER BY n.nspname, c.relname, k.ord",
-            &[],
+            &[&schema, &table],
         )
         .await?;
     for r in keys {

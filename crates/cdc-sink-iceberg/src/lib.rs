@@ -10,10 +10,9 @@
 //! - A write error is not retried by the pipeline ([`Sink::retry_safe`]): the process stops and
 //!   a restart replays from the stored offset, which is idempotent.
 
-pub mod arrow;
-pub mod convert;
-pub mod event;
 pub mod progress;
+
+pub use cdc_arrow::{EKOS_COLUMNS, Row, arrow, convert, event};
 
 use crate::event::{Event, Fields};
 use crate::progress::{PROPERTY, Progress, Replay};
@@ -39,14 +38,6 @@ use parquet::file::properties::WriterProperties;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
-
-/// The four columns the lakehouse adds to every bronze table (RFC 0192).
-pub const EKOS_COLUMNS: [&str; 4] = [
-    "_ekos_loaded_at",
-    "_ekos_run_id",
-    "_ekos_source_lsn",
-    "_ekos_op",
-];
 
 /// What the sink does with a source column the bronze table lacks (RFC 0303 §4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,17 +104,6 @@ impl Settings {
             fill(&self.table),
         ))
     }
-}
-
-/// One row waiting to be written.
-#[derive(Debug, Clone)]
-pub struct Row {
-    pub fields: Arc<Fields>,
-    pub values: Vec<serde_json::Value>,
-    pub op: &'static str,
-    pub lsn: String,
-    pub loaded_at: i64,
-    pub run_id: String,
 }
 
 struct Snap {

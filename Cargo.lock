@@ -667,6 +667,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cdc-arrow"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arrow-array",
+ "arrow-schema",
+ "base64 0.22.1",
+ "cdc-core",
+ "chrono",
+ "iceberg",
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
 name = "cdc-conformance"
 version = "0.1.0"
 dependencies = [
@@ -823,6 +838,7 @@ dependencies = [
  "arrow-schema",
  "async-trait",
  "base64 0.22.1",
+ "cdc-arrow",
  "cdc-core",
  "cdc-sinks",
  "chrono",
