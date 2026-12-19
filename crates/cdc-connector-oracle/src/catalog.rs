@@ -74,9 +74,6 @@ fn read(
     owners: &[String],
     only: Option<&str>,
 ) -> Result<Vec<OraTable>> {
-    let only = only.map_or(String::new(), |t| {
-        format!(" AND c.table_name = '{}'", t.replace('\'', "''"))
-    });
     let list = owners
         .iter()
         .map(|o| format!("'{}'", o.replace('\'', "''")))
@@ -85,16 +82,25 @@ fn read(
     if list.is_empty() {
         return Ok(vec![]);
     }
+    // One table by bind variables: a literal in these joins over the dictionary is planned afresh each
+    // time, which took 0.8 s a table, and 0.04 s with binds.
+    let (of, binds): (String, Vec<&dyn oracle::sql_type::ToSql>) = match &only {
+        Some(t) => (
+            "c.owner = :1 AND c.table_name = :2".into(),
+            vec![&owners[0], t],
+        ),
+        None => (format!("c.owner IN ({list})"), vec![]),
+    };
     let mut tables: BTreeMap<(String, String), OraTable> = BTreeMap::new();
     let sql = format!(
         "SELECT c.owner, c.table_name, c.column_name, c.data_type, c.data_length, c.data_precision, c.data_scale, \
                 c.char_length, c.nullable, c.column_id, c.data_default \
          FROM all_tab_columns c JOIN all_tables t ON t.owner = c.owner AND t.table_name = c.table_name \
-         WHERE c.owner IN ({list}){only} AND t.nested = 'NO' AND t.temporary = 'N' AND t.iot_type IS NULL \
+         WHERE {of} AND t.nested = 'NO' AND t.temporary = 'N' AND t.iot_type IS NULL \
            AND t.table_name NOT LIKE 'BIN$%' AND t.table_name NOT LIKE 'MLOG$%' \
          ORDER BY c.owner, c.table_name, c.column_id"
     );
-    for row in conn.query(&sql, &[])? {
+    for row in conn.query(&sql, &binds)? {
         let r = row?;
         let owner: String = r.get(0)?;
         let table: String = r.get(1)?;
@@ -125,9 +131,9 @@ fn read(
     let pk_sql = format!(
         "SELECT c.owner, c.table_name, cc.column_name FROM all_constraints c \
          JOIN all_cons_columns cc ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name AND cc.table_name = c.table_name \
-         WHERE c.constraint_type = 'P' AND c.owner IN ({list}){only} ORDER BY c.owner, c.table_name, cc.position"
+         WHERE c.constraint_type = 'P' AND {of} ORDER BY c.owner, c.table_name, cc.position"
     );
-    for row in conn.query(&pk_sql, &[])? {
+    for row in conn.query(&pk_sql, &binds)? {
         let r = row?;
         let k = (r.get::<_, String>(0)?, r.get::<_, String>(1)?);
         if let Some(t) = tables.get_mut(&k) {
@@ -137,7 +143,7 @@ fn read(
     Ok(tables.into_values().collect())
 }
 
-/// One table, as it is now.
+/// One table, as it is now, without reading the owner's whole catalog.
 pub fn read_table(conn: &Connection, id: &TableId) -> Result<Option<OraTable>> {
     let owner = std::slice::from_ref(&id.schema);
     Ok(read(conn, &id.db, owner, Some(&id.table))?
