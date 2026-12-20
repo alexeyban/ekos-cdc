@@ -27,8 +27,8 @@ use cdc_runtime::pipeline::SourceMsg;
 use oracle::Connection;
 use serde_json::Value as Json;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::mpsc::Sender;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,8 +225,11 @@ impl OracleConfig {
     }
 
     pub fn connect(&self) -> Result<Connection> {
-        let c = Connection::connect(&self.user, &self.password, &self.connect)
-            .with_context(|| format!("connect {}@{}", self.user, self.connect))?;
+        let c = {
+            let _alone = CONNECTING.lock().unwrap_or_else(PoisonError::into_inner);
+            Connection::connect(&self.user, &self.password, &self.connect)
+        }
+        .with_context(|| format!("connect {}@{}", self.user, self.connect))?;
         c.execute(types::NLS, &[])?;
         Ok(c)
     }
@@ -239,6 +242,10 @@ impl OracleConfig {
         Ok(c)
     }
 }
+
+/// One connection is made at a time. Oracle's client (Instant Client 23.26) corrupts the heap when threads
+/// connect together: on glibc 2.41 every run of four readers ended in an abort inside `OCIServerAttach`.
+static CONNECTING: Mutex<()> = Mutex::new(());
 
 /// Oracle's `source` block schema (Debezium 3.7.1, `io.debezium.connector.oracle.Source`).
 pub fn source_schema() -> Schema {
