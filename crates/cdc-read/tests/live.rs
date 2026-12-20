@@ -130,12 +130,41 @@ fn check(db: &str) {
     let missing = ReadRequest::whole(schema, "no_such_table");
     assert!(e(&missing).contains("is not a table"), "{db}");
 
+    if db == "mysql" || db == "mariadb" {
+        spatial(&cfg, db);
+    }
+
     if db == "postgres" {
         // A function that writes, where a predicate allows one.
         let mut w = ReadRequest::whole(schema, "read_live");
         w.predicate = Some("nextval('app.read_live_seq') > 0".into());
         assert!(e(&w).contains("read-only transaction"), "{}", e(&w));
     }
+}
+
+/// The spatial types as their bytes in MySQL's own form (SRID, then WKB), as Trino's connector lands them.
+fn spatial(cfg: &Config, db: &str) {
+    let mut s = Seen::default();
+    let req = ReadRequest::whole("conf", "read_spatial");
+    assert_eq!(cdc_read::read(cfg, &req, &mut s).unwrap(), 2, "{db}");
+    s.rows.sort_by_key(|r| r[0].as_i64());
+    let point = "4326 then POINT(48.85 2.35)";
+    let srid = 4326u32.to_le_bytes();
+    let wkb = |r: &Row, i: usize| -> Vec<u8> {
+        use base64::Engine;
+        let text = r[i].as_str().unwrap_or_else(|| panic!("{db}: {:?}", r[i]));
+        base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .unwrap()
+    };
+    let got = wkb(&s.rows[0], 1);
+    assert_eq!(got.len(), 25, "{db}: {point}");
+    assert_eq!(got[..4], srid, "{db}: {point}");
+    // Little-endian, type 1 (a point).
+    assert_eq!(got[4..9], [1, 1, 0, 0, 0], "{db}: {point}");
+    assert_eq!(s.rows[0][2], Json::Null, "{db}");
+    assert_eq!(s.rows[1][1], Json::Null, "{db}");
+    assert_eq!(wkb(&s.rows[1], 2)[4..9], [1, 3, 0, 0, 0], "{db}: a polygon");
 }
 
 #[test]

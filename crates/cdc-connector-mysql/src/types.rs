@@ -185,6 +185,29 @@ pub fn kind(c: &ColumnDef) -> Option<Kind> {
     })
 }
 
+/// The spatial types: their bytes in MySQL's own form, an SRID and WKB, as a batch read gets them. A change
+/// leaves them out, as Debezium's connector carries them otherwise.
+pub const SPATIAL: &[&str] = &[
+    "geometry",
+    "point",
+    "linestring",
+    "polygon",
+    "multipoint",
+    "multilinestring",
+    "multipolygon",
+    "geomcollection",
+    "geometrycollection",
+];
+
+/// A column's kind when a table is read whole (EKOS RFC 0308 §6): [`kind`], and the spatial types as bytes.
+pub fn read_kind(c: &ColumnDef) -> Option<Kind> {
+    kind(c).or_else(|| {
+        SPATIAL
+            .contains(&c.data_type.as_str())
+            .then_some(Kind::Binary)
+    })
+}
+
 fn fsp(c: &ColumnDef) -> u32 {
     c.fsp.unwrap_or(0)
 }
@@ -676,6 +699,25 @@ fn from_binlog_bytes(c: &ColumnDef, k: Kind, m: &Modes, b: &[u8]) -> Result<Json
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_whole_read_takes_the_spatial_types_as_bytes_and_a_change_leaves_them_out() {
+        for t in ["point", "geometry", "polygon", "geomcollection"] {
+            let c = ColumnDef {
+                name: "g".into(),
+                data_type: t.into(),
+                ..Default::default()
+            };
+            assert_eq!(kind(&c), None, "{t}");
+            assert_eq!(read_kind(&c), Some(Kind::Binary), "{t}");
+        }
+        let v = ColumnDef {
+            name: "v".into(),
+            data_type: "vector".into(),
+            ..Default::default()
+        };
+        assert_eq!(read_kind(&v), None);
+    }
     use super::*;
 
     fn col(t: &str) -> ColumnDef {

@@ -56,7 +56,7 @@ pub fn read(cfg: &MySqlConfig, req: &ReadRequest, sink: &mut dyn RowSink) -> Res
         .columns
         .iter()
         .enumerate()
-        .filter_map(|(i, c)| Some((types::kind(c)?, i)))
+        .filter_map(|(i, c)| Some((types::read_kind(c)?, i)))
         .collect();
     let names: Vec<&str> = readable
         .iter()

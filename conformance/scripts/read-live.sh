@@ -14,6 +14,10 @@ CREATE TABLE conf.read_live (id INT PRIMARY KEY, amount DECIMAL(12,2), note VARC
 INSERT INTO conf.read_live
 WITH RECURSIVE g(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM g WHERE i < 10)
 SELECT i, i * -1.25, CASE WHEN i % 3 <> 0 THEN CONCAT('żółć ', i) END, '2024-01-31 10:00:00.123456' FROM g;
+DROP TABLE IF EXISTS conf.read_spatial;
+CREATE TABLE conf.read_spatial (id INT PRIMARY KEY, at POINT, area GEOMETRY);
+INSERT INTO conf.read_spatial VALUES (1, ST_GeomFromText('POINT(48.85 2.35)', 4326), NULL),
+  (2, NULL, ST_GeomFromText('POLYGON((0 0,1 0,1 1,0 0))'));
 SQL
 }
 
