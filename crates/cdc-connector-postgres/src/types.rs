@@ -510,7 +510,7 @@ fn decode(kind: Kind, t: &str, modes: &Modes) -> Result<Json> {
                 ("infinity", false) => json!(i64::MAX),
                 ("-infinity", false) => json!(i64::MIN),
                 _ => {
-                    let dt = DateTime::parse(t).with_context(|| format!("timestamp `{t}`"))?;
+                    let dt = local_datetime(t).with_context(|| format!("timestamp `{t}`"))?;
                     if millis {
                         json!(dt.epoch_millis())
                     } else {
@@ -586,15 +586,31 @@ fn float(t: &str) -> Result<Json> {
 }
 
 fn date(t: &str) -> Result<(i64, u32, u32)> {
-    let (t, bc) = match t.strip_suffix(" BC") {
-        Some(s) => (s, true),
-        None => (t, false),
-    };
+    let (t, bc) = era(t);
     let mut p = t.splitn(3, '-');
     let y: i64 = p.next().context("year")?.parse()?;
     let m = p.next().context("month")?.parse()?;
     let d = p.next().context("day")?.parse()?;
     Ok((if bc { 1 - y } else { y }, m, d))
+}
+
+/// The text without PostgreSQL's ` BC`, and whether it had it.
+fn era(t: &str) -> (&str, bool) {
+    match t.strip_suffix(" BC") {
+        Some(s) => (s, true),
+        None => (t, false),
+    }
+}
+
+/// A `timestamp` text. PostgreSQL writes a year before the first as `0001-… BC`, which is year 0 of the
+/// calendar the other engines count with.
+fn local_datetime(t: &str) -> Option<DateTime> {
+    let (bare, bc) = era(t);
+    let mut dt = DateTime::parse(bare)?;
+    if bc {
+        dt.year = 1 - dt.year;
+    }
+    Some(dt)
 }
 
 /// `HH:MM:SS[.ffffff]` → microseconds of the day.
@@ -643,8 +659,12 @@ fn zoned_time(t: &str) -> Result<String> {
 /// `2026-12-15 10:00:00.5+02` → `2026-12-15T08:00:00.500000Z`: UTC, the fraction padded to the
 /// column's precision (recorded: `timestamptz` `.000000`, `timestamptz(3)` `.100`).
 fn zoned(t: &str, precision: u32) -> Result<String> {
-    let (local, off) = split_offset(t, 11)?;
-    let dt = DateTime::parse(local).with_context(|| format!("timestamptz `{t}`"))?;
+    let (bare, bc) = era(t);
+    let (local, off) = split_offset(bare, 11)?;
+    let mut dt = DateTime::parse(local).with_context(|| format!("timestamptz `{t}`"))?;
+    if bc {
+        dt.year = 1 - dt.year;
+    }
     let secs = dt.epoch_seconds() - off;
     let frac = local.split_once('.').map(|(_, f)| f).unwrap_or("");
     let base = DateTime::from_epoch_seconds(secs, 0).iso_utc();
@@ -781,6 +801,30 @@ mod tests {
                 .value(Some("$92,233,720,368,547,758.07"), &m)
                 .unwrap(),
             json!("f/////////8=")
+        );
+    }
+
+    /// iDempiere has rows created in 1 BC.
+    #[test]
+    fn a_year_before_the_first_is_year_zero() {
+        let m = modes();
+        // 0000-08-27T00:00:00 and 0000-05-07, proleptic Gregorian.
+        let day = logical::days_from_civil(0, 8, 27);
+        assert_eq!(
+            col("timestamp", -1)
+                .value(Some("0001-08-27 00:00:00 BC"), &m)
+                .unwrap(),
+            json!(day * 86_400_000_000)
+        );
+        assert_eq!(
+            col("timestamptz", -1)
+                .value(Some("0001-08-27 02:00:00+02 BC"), &m)
+                .unwrap(),
+            json!("0000-08-27T00:00:00.000000Z")
+        );
+        assert_eq!(
+            col("date", -1).value(Some("0001-05-07 BC"), &m).unwrap(),
+            json!(logical::days_from_civil(0, 5, 7))
         );
     }
 
